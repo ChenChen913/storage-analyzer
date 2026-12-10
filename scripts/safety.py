@@ -255,10 +255,10 @@ def _protected_posix(p, parts, low, check_repo=True):
     try:
         import tempfile
         tmp_lex = raw_norm(tempfile.gettempdir())
-        tmp_real = raw_norm(expand(tmp_lex))
+        tmp_real = raw_norm(os.path.realpath(tmp_lex))
     except Exception:
         tmp_lex = tmp_real = ""
-    p_lex, p_real = raw_norm(p), raw_norm(expand(p))
+    p_lex, p_real = raw_norm(p), raw_norm(os.path.realpath(p))
     lex_hit = bool(tmp_lex) and (p_lex == tmp_lex or p_lex.startswith(tmp_lex + os.sep))
     real_hit = bool(tmp_real) and (p_real == tmp_real or p_real.startswith(tmp_real + os.sep))
     in_temp = lex_hit or real_hit
