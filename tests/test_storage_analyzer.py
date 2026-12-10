@@ -519,7 +519,7 @@ class ServerHttpTests(unittest.TestCase):
 
     def test_rm_off_by_default(self):
         p = self.make_file()
-        server.RM_ALLOW = {os.path.realpath(p)}
+        server.RM_ALLOW = {server.raw_norm(p)}
         server.ALLOW_RM = False
         code, data = self.post({"token": server.TOKEN, "mode": "rm", "paths": [p]})
         self.assertEqual(code, 403)
@@ -528,7 +528,7 @@ class ServerHttpTests(unittest.TestCase):
 
     def test_rm_requires_grant_even_when_enabled(self):
         p = self.make_file()
-        server.RM_ALLOW = {os.path.realpath(p)}
+        server.RM_ALLOW = {server.raw_norm(p)}
         server.ALLOW_RM = True
         code, data = self.post({"token": server.TOKEN, "mode": "rm", "paths": [p]})
         self.assertEqual(code, 403)
@@ -537,7 +537,7 @@ class ServerHttpTests(unittest.TestCase):
 
     def test_grant_requires_confirm_phrase(self):
         p = self.make_file()
-        server.RM_ALLOW = {os.path.realpath(p)}
+        server.RM_ALLOW = {server.raw_norm(p)}
         server.ALLOW_RM = True
         code, data = self.post({"token": server.TOKEN, "paths": [p], "confirm": "随便"},
                                path="/grant")
@@ -547,7 +547,7 @@ class ServerHttpTests(unittest.TestCase):
 
     def test_grant_refused_when_rm_disabled(self):
         p = self.make_file()
-        server.RM_ALLOW = {os.path.realpath(p)}
+        server.RM_ALLOW = {server.raw_norm(p)}
         server.ALLOW_RM = False
         code, data = self.post({"token": server.TOKEN, "paths": [p],
                                 "confirm": server.CONFIRM_PHRASE}, path="/grant")
@@ -557,7 +557,7 @@ class ServerHttpTests(unittest.TestCase):
     def test_grant_is_bound_to_exact_paths(self):
         p1 = self.make_file("a.bin")
         p2 = self.make_file("b.bin")
-        server.RM_ALLOW = {os.path.realpath(p1), os.path.realpath(p2)}
+        server.RM_ALLOW = {server.raw_norm(p1), server.raw_norm(p2)}
         server.ALLOW_RM = True
         g = self.grant([p1])
         code, data = self.post({"token": server.TOKEN, "mode": "rm",
@@ -571,7 +571,7 @@ class ServerHttpTests(unittest.TestCase):
 
     def test_grant_single_use(self):
         p = self.make_file()
-        server.RM_ALLOW = {os.path.realpath(p)}
+        server.RM_ALLOW = {server.raw_norm(p)}
         server.ALLOW_RM = True
         g = self.grant([p])
         code, _ = self.post({"token": server.TOKEN, "mode": "rm", "paths": [p], "grant": g})
@@ -583,7 +583,7 @@ class ServerHttpTests(unittest.TestCase):
 
     def test_expired_grant_rejected(self):
         p = self.make_file()
-        server.RM_ALLOW = {os.path.realpath(p)}
+        server.RM_ALLOW = {server.raw_norm(p)}
         server.ALLOW_RM = True
         clock = [1000.0]
         server.GRANTS = safety.GrantStore("TESTFP", ttl=60, clock=lambda: clock[0])
@@ -596,7 +596,7 @@ class ServerHttpTests(unittest.TestCase):
 
     def test_grant_invalid_after_report_change(self):
         p = self.make_file()
-        server.RM_ALLOW = {os.path.realpath(p)}
+        server.RM_ALLOW = {server.raw_norm(p)}
         server.ALLOW_RM = True
         g = self.grant([p])
         server.REPORT_FP = "OTHERFP"       # 换了一份报告（旧报告的授权必须作废）
@@ -607,7 +607,7 @@ class ServerHttpTests(unittest.TestCase):
 
     def test_grant_invalid_after_service_restart(self):
         p = self.make_file()
-        server.RM_ALLOW = {os.path.realpath(p)}
+        server.RM_ALLOW = {server.raw_norm(p)}
         server.ALLOW_RM = True
         g = self.grant([p])
         server.GRANTS = safety.GrantStore("TESTFP", ttl=600.0)  # 模拟重启：内存态授权全丢
@@ -618,8 +618,8 @@ class ServerHttpTests(unittest.TestCase):
 
     def test_read_only_mode_refuses_trash_and_rm(self):
         p = self.make_file()
-        server.TRASH_ALLOW = {os.path.realpath(p)}
-        server.RM_ALLOW = {os.path.realpath(p)}
+        server.TRASH_ALLOW = {server.raw_norm(p)}
+        server.RM_ALLOW = {server.raw_norm(p)}
         server.READ_ONLY = True
         for mode in ("trash", "rm"):
             code, data = self.post({"token": server.TOKEN, "mode": mode, "paths": [p]})
@@ -635,7 +635,7 @@ class ServerHttpTests(unittest.TestCase):
 
     def test_rm_enabled_deletes_and_audits(self):
         p = self.make_file()
-        server.RM_ALLOW = {os.path.realpath(p)}
+        server.RM_ALLOW = {server.raw_norm(p)}
         server.ALLOW_RM = True
         g = self.grant([p])
         code, data = self.post({"token": server.TOKEN, "mode": "rm", "paths": [p], "grant": g})
@@ -648,7 +648,7 @@ class ServerHttpTests(unittest.TestCase):
     def test_missing_path_reported_per_item(self):
         p = self.make_file()
         missing = os.path.join(self.tmp, "already-gone.bin")
-        server.RM_ALLOW = {os.path.realpath(p), os.path.realpath(missing)}
+        server.RM_ALLOW = {server.raw_norm(p), server.raw_norm(missing)}
         server.ALLOW_RM = True
         g = self.grant([p, missing])
         code, data = self.post({"token": server.TOKEN, "mode": "rm",
@@ -701,7 +701,7 @@ class ServerHttpTests(unittest.TestCase):
 
     def test_missing_token_rejected(self):
         p = self.make_file()
-        server.TRASH_ALLOW = {os.path.realpath(p)}
+        server.TRASH_ALLOW = {server.raw_norm(p)}
         code, data = self.post({"mode": "trash", "paths": [p]})
         self.assertEqual(code, 403)
         self.assertIn("token", data["error"])
@@ -716,7 +716,7 @@ class ServerHttpTests(unittest.TestCase):
 
     def test_get_action_not_allowed(self):
         p = self.make_file()
-        server.RM_ALLOW = {os.path.realpath(p)}
+        server.RM_ALLOW = {server.raw_norm(p)}
         server.ALLOW_RM = True
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         conn.request("GET", "/action")
@@ -732,7 +732,7 @@ class ServerHttpTests(unittest.TestCase):
         secret = os.path.join(self.tmp, "secret.txt")
         with open(secret, "w", encoding="utf-8") as f:
             f.write("keep")
-        server.RM_ALLOW = {os.path.realpath(allowed)}
+        server.RM_ALLOW = {server.raw_norm(allowed)}
         server.ALLOW_RM = True
         payload = os.path.join(allowed, "..", "secret.txt")
         code, data = self.post({"token": server.TOKEN, "mode": "rm", "paths": [payload]})
@@ -746,7 +746,7 @@ class ServerHttpTests(unittest.TestCase):
                                      "回收站操作被系统取消")):
             with self.subTest(msg=msg):
                 p = self.make_file("fail_%d_%d.bin" % (os.getpid(), index))
-                server.TRASH_ALLOW = {os.path.realpath(p)}
+                server.TRASH_ALLOW = {server.raw_norm(p)}
 
                 def boom(path, _msg=msg):
                     raise OSError(_msg)
@@ -763,7 +763,7 @@ class ServerHttpTests(unittest.TestCase):
     def test_batch_audit_summary_fields(self):
         p1 = self.make_file("batch_a.bin")
         p2 = self.make_file("batch_b.bin")
-        server.RM_ALLOW = {os.path.realpath(p1), os.path.realpath(p2)}
+        server.RM_ALLOW = {server.raw_norm(p1), server.raw_norm(p2)}
         server.ALLOW_RM = True
         g = self.grant([p1, p2])
         code, data = self.post({"token": server.TOKEN, "mode": "rm",
@@ -808,7 +808,7 @@ class ServerHttpTests(unittest.TestCase):
         readonly = self.make_file("readonly_%d.txt" % os.getpid())
         os.chmod(readonly, stat.S_IREAD)
         paths = [plain, cn, empty_dir, full_dir, readonly]
-        server.TRASH_ALLOW = {os.path.realpath(p) for p in paths}
+        server.TRASH_ALLOW = {server.raw_norm(p) for p in paths}
         code, data = self.post({"token": server.TOKEN, "mode": "trash", "paths": paths})
         self.assertEqual(code, 200, data)
         self.assertTrue(data["ok"], data)

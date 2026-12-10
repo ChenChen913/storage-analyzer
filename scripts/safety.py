@@ -248,7 +248,24 @@ def _common_tail(p, parts, low, repo_cache=None, check_repo=True):
 def _protected_posix(p, parts, low, check_repo=True):
     if not parts:
         return "根目录不允许删除"
-    if low[0] in POSIX_SYSTEM_ROOTS:
+
+    # macOS 的临时目录在 /var/folders/...（realpath 后是 /private/var/...），
+    # 这两个前缀都在系统目录表里；不豁免会导致所有临时文件都无法操作。
+    # 只跳过「系统目录」这一条，凭据段、用户数据、源码仓库判断照旧。
+    try:
+        import tempfile
+        tmp_lex = raw_norm(tempfile.gettempdir())
+        tmp_real = raw_norm(expand(tmp_lex))
+    except Exception:
+        tmp_lex = tmp_real = ""
+    p_lex, p_real = raw_norm(p), raw_norm(expand(p))
+    lex_hit = bool(tmp_lex) and (p_lex == tmp_lex or p_lex.startswith(tmp_lex + os.sep))
+    real_hit = bool(tmp_real) and (p_real == tmp_real or p_real.startswith(tmp_real + os.sep))
+    in_temp = lex_hit or real_hit
+    if in_temp and (p_lex == tmp_lex or p_real == tmp_real):
+        return "临时目录根本身不允许删除（只允许删其中的具体子项）"
+
+    if not in_temp and low[0] in POSIX_SYSTEM_ROOTS:
         return "系统目录不允许删除（/%s）" % parts[0]
     if low[0] in POSIX_CONTAINER_ROOTS:
         if len(low) == 1:

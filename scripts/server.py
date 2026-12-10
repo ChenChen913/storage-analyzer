@@ -105,10 +105,13 @@ def hard_delete(path):
 
 
 def _within_roots(path, roots):
-    """path 是否等于某个根或位于其下；根自身带尾分隔符时不再重复拼接。"""
+    """path 是否等于某个根或位于其下；根自身带尾分隔符时不再重复拼接。
+
+    根按 realpath 展开：macOS 的 /var 是指向 /private/var 的链接，
+    临时目录若不展开，合法子路径会被判成越界。"""
     p = raw_norm(path)
     for b in roots:
-        base = raw_norm(b)
+        base = raw_norm(expand(b))
         prefix = base if base.endswith(os.sep) else base + os.sep
         if p == base or p.startswith(prefix):
             return True
@@ -138,7 +141,10 @@ def validate_target(p, allow, mode, roots=None):
         if reason:
             return reason
     if mode in ("rm", "trash") and is_reparse_point(raw):
-        if not _within_roots(raw_c, roots):
+        # 只校验链接自身的位置，不跟随链接目标；但父目录要展开，
+        # 否则 macOS 上 /var/... 与根目录的 /private/var/... 对不上。
+        loc = os.path.join(expand(os.path.dirname(raw)), os.path.basename(raw))
+        if not _within_roots(loc, roots):
             return "路径越界"
         return None
     rp = expand(raw)
