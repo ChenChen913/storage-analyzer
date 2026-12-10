@@ -300,13 +300,13 @@ python scripts/growth.py --csv "%TEMP%\scan_C.csv" --days 30 --min-mb 100 --out 
 - 全部脚本是 **Python 3 标准库**，零第三方依赖（不用 pip install）。
 - **Windows**：默认没装 Python，需先安装 Python 3；命令用 `python` 或 `py -3`（不是 `python3`）。**macOS**：自带 `python3`、`du`、`diskutil`、`osascript`，开箱即用。
 - 本 skill 是 **agent 驱动**：扫描出数据后由 agent 做分级分析，不是双击即用的独立 App。
-- 自测：`python -m unittest discover -s tests -v`（0.4.0：192 项通过，6 项跳过）。真实回收站用例默认跳过（避免污染用户回收站），只有设置 `SA_REAL_RECYCLE=1` 才执行；报告模板冒烟测试需要本机有 `node`，没有就跳过。
+- 自测：`python -m unittest discover -s tests -v`（0.4.0：192 项通过；Windows 本机跳过 6 项，Linux/macOS runner 跳过 17 项）。真实回收站用例默认跳过（避免污染用户回收站），只有设置 `SA_REAL_RECYCLE=1` 才执行；报告模板冒烟测试需要本机有 `node`，没有就跳过。
 - 性能实测（合成清单，`python tests/bench.py --rows 100000,1000000,3000000 --out docs_bench.md`）：10 万行聚合 0.62 s、100 万行 5.21 s、300 万行 16.0 s；树构建 0.26 / 2.68 / 8.22 s；目录树峰值内存约 0.1 MB（清单是流式读取，不整体驻留）。
 
 ## 平台状态
 
 - **Windows**：本仓库维护者实测（Windows 11 + Python 3.11/3.12 + PowerShell 7）。`scan.py` 已实测 Everything、WizTree、walk 三种数据源与增量审计；`server.py` 报告渲染正常，回收站删除已实测普通文件、中文与空格文件名、空目录、非空目录、只读文件与批量逐项结果，用户取消、文件被占用、超长路径、网络盘未覆盖。0.4.0 的 `environment.py` / `probe.py` / `verify.py` / `audit.py` / `growth.py` 已在本机跑通，Restart Manager 与待重启判定**只在 Windows 11 单机验证过**，不同版本行为可能差异。
-- **macOS**：上游作者的实现，保留扫描 / 报告 / 废纸篓删除逻辑；本仓库**从未复验**，且 macOS 无 CSV 通路，增量审计四件套、`probe.py` 的 Restart Manager 分支、`environment.py` 的系统更新/待重启检测均不适用（会返回 `unsupported` 或 `unknown`）。
+- **macOS**：上游作者的扫描 / 报告 / 废纸篓删除逻辑保留；0.4.0 的 192 项测试已在 GitHub `macos-latest` runner 全部通过（17 项按环境跳过），临时目录、根目录 realpath、白名单词法匹配等 macOS 差异已修正。**未人工验证**：Finder 自动化授权弹窗、真实废纸篓交互、`scan.py` 的 macOS 扫描分支。macOS 无 CSV 通路，增量审计四件套、Restart Manager 分支、系统更新/待重启检测仍不适用（返回 `unsupported` 或 `unknown`）。
 - **Linux**：不支持，`scan.py` 显式返回 `unsupported_platform`。
 - 详细踩坑见 [lessons-learned-windows.md](references/lessons-learned-windows.md)，历史案例见 [win11-case-study-20260603.md](references/win11-case-study-20260603.md)、[win11-cleanup-case-20260618.md](references/win11-cleanup-case-20260618.md)、[win11-optimization-case-20260715.md](references/win11-optimization-case-20260715.md)。
 

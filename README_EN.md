@@ -9,7 +9,7 @@
 
 A disk-wide storage analysis Skill for AI agents: environment check → scan → three-tier grading → execution-state probing → safe cleanup in the browser → post-cleanup verification.
 
-Version 0.4.0 ｜ 192 tests (6 skipped by environment) ｜ zero third-party dependencies ｜ [benchmarks](docs_bench.md)
+Version 0.4.0 ｜ 192 tests (6 skipped on Windows) ｜ zero third-party dependencies ｜ [benchmarks](docs_bench.md)
 
 ## Table of contents
 
@@ -42,7 +42,7 @@ The author's direct motivation: a cleanup tool that an agent can drive directly 
 Requirements:
 
 - Python 3, standard library only, no `pip install`
-- Windows first (the macOS branch keeps the upstream implementation and has not been re-verified here; Linux is unsupported)
+- Windows first; macOS core scripts and all 192 tests pass on the GitHub macOS runner (Finder authorization and other interactive steps are not manually verified); Linux scanning is unsupported
 - Optional: Everything's `es.exe` or WizTree's `WizTree64.exe` — scans are much faster with either
 
 The repository ships no installer. Put the whole directory into your agent's skills path; on the machine this was developed on it lives at `~/.agents/skills/storage-analyzer`.
@@ -221,7 +221,7 @@ python -m unittest discover -s tests -v
 python tests/bench.py --rows 100000,1000000,3000000 --out docs_bench.md
 ```
 
-CI lives in `.github/workflows/tests.yml`: Ubuntu + Windows matrix, Python 3.11, running exactly those two commands.
+CI lives in `.github/workflows/tests.yml`: Ubuntu + Windows + macOS matrix, Python 3.11, running exactly those two commands.
 
 Real Recycle Bin cases run only with `SA_REAL_RECYCLE=1`, and they leave test entries in your Recycle Bin. The template render smoke test needs `node` and is skipped when it is missing.
 
@@ -261,7 +261,7 @@ Only inventories younger than 24 hours are reused by default (`--max-csv-age`). 
 ## Known limitations
 
 - **Linux is unsupported**: `scan.py` returns `unsupported_platform` there.
-- **macOS is unverified**: the upstream implementation and trash-deletion logic are kept, but this repository never validated them; Restart Manager probing and update/reboot detection return `unknown` or are inapplicable there.
+- **macOS is CI-verified only**: core scripts and all 192 tests pass on the GitHub macOS runner (17 skipped by environment), but Finder automation authorization, the real Trash, and the macOS branch of `scan.py` have not been manually exercised. Restart Manager probing and update/reboot detection still return `unknown` or are inapplicable there.
 - **Blind spots without admin rights**: a normal-privilege WizTree export cannot read `WindowsApps` and similar protected directories, and then `coverage.limited=true`. Volume Shadow Copy storage (`System Volume Information`) is never readable, so totals show a gap.
 - **L3 protection also blocks some real junk**: installers in Downloads, temp files on the Desktop, large folders under `Documents` can only be handled by hand. This is a deliberate trade-off — fewer deletions, fewer mistakes.
 - **Probing has sampling limits**: large directories are sampled (200 files, depth 2), so a lock deep inside may be missed. `likely_available` only means "you can try now".

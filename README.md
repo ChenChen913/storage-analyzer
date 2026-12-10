@@ -9,7 +9,7 @@
 
 给 AI Agent 用的全盘存储分析 Skill：环境体检 → 扫描 → 三灯分级 → 执行状态探测 → 网页内安全处置 → 复扫验证。
 
-当前版本 0.4.0 ｜ 192 项测试（6 项按环境跳过） ｜ 零第三方依赖 ｜ [性能基准](docs_bench.md)
+当前版本 0.4.0 ｜ 192 项测试（Windows 本机 6 项按环境跳过） ｜ 零第三方依赖 ｜ [性能基准](docs_bench.md)
 
 ## 目录
 
@@ -41,7 +41,7 @@
 前置要求：
 
 - Python 3，仅用标准库，无需 `pip install`
-- Windows 为主（macOS 分支保留上游实现，本仓库未复验；Linux 不支持）
+- Windows 为主；macOS 核心脚本与 192 项测试已在 GitHub macOS runner 通过（Finder 授权等人工交互未验）；Linux 不支持扫描
 - 可选：Everything 的 `es.exe` 或 WizTree 的 `WizTree64.exe`，装了扫描会快很多
 
 仓库不含安装脚本。把整个目录放进宿主 Agent 的 skills 路径即可，本机实测位置是 `~/.agents/skills/storage-analyzer`。
@@ -220,7 +220,7 @@ python -m unittest discover -s tests -v
 python tests/bench.py --rows 100000,1000000,3000000 --out docs_bench.md
 ```
 
-CI 在 `.github/workflows/tests.yml`：Ubuntu + Windows 矩阵，Python 3.11，只跑上面两条命令。
+CI 在 `.github/workflows/tests.yml`：Ubuntu + Windows + macOS 矩阵，Python 3.11，只跑上面两条命令。
 
 真实回收站用例要设 `SA_REAL_RECYCLE=1` 才会执行，跑完会在你的回收站里留下测试项；报告模板渲染冒烟需要本机有 `node`，没有就跳过。
 
@@ -260,7 +260,7 @@ CI 在 `.github/workflows/tests.yml`：Ubuntu + Windows 矩阵，Python 3.11，�
 ## 已知限制
 
 - **Linux 不支持**：`scan.py` 遇到 Linux 直接返回 `unsupported_platform`。
-- **macOS 未复验**：保留了上游实现与废纸篓删除逻辑，但本仓库没有实际验证过；`probe.py` 的 Restart Manager、`environment.py` 的更新/待重启检测在 macOS 上返回 `unknown` 或不适用。
+- **macOS 仅 CI 验证**：核心脚本与 192 项测试已在 GitHub macOS runner 通过（17 项按环境跳过），但 Finder 自动化授权、真实废纸篓交互、`scan.py` 的 macOS 扫描分支没有人工操作验证；`probe.py` 的 Restart Manager、`environment.py` 的更新/待重启检测在 macOS 上仍返回 `unknown` 或不适用。
 - **非管理员权限有盲区**：WizTree 普通权限读不到 `WindowsApps` 等受保护目录，此时 `coverage.limited=true`；卷影副本 `System Volume Information` 始终读不到，总量会有差额。
 - **L3 保护会让一部分真实垃圾也删不掉**：Downloads 里的安装包、桌面临时文件、`Documents` 下的大目录，即使报告列出来也只能人工处理。这是刻意的取舍——宁可少删，不可误删。
 - **执行状态探测有采样上限**：大目录只抽样前 200 个文件、2 层深度，深处被占用的文件可能漏判；`likely_available` 只表示「现在可以试」。
