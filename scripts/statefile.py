@@ -97,6 +97,30 @@ def load_json(path, default):
         return default
 
 
+def _replace_with_retry(tmp, path, attempts=20, delay=0.05):
+    """os.replace 带退避重试。
+
+    Windows 上目标文件被其它进程（或杀软 / 索引器）短暂持有时，replace 会报
+    WinError 5；这不是锁失效，重试几次即可。实测多进程并发写状态文件时偶发，
+    不重试会让跨轮记忆随机丢一次写入。
+    """
+    last = None
+    for i in range(attempts):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError as e:  # Windows: WinError 5 / 32
+            last = e
+            time.sleep(delay * (1 + i * 0.5))
+        except OSError as e:
+            if getattr(e, "winerror", None) in (5, 32):
+                last = e
+                time.sleep(delay * (1 + i * 0.5))
+            else:
+                raise
+    raise last
+
+
 def save_json(path, data):
     """原子写：临时文件写完并落盘后再替换目标。"""
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
@@ -105,4 +129,4 @@ def save_json(path, data):
         json.dump(data, f, ensure_ascii=False, indent=1)
         f.flush()
         os.fsync(f.fileno())
-    os.replace(tmp, path)
+    _replace_with_retry(tmp, path)

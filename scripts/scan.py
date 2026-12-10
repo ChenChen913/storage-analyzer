@@ -26,6 +26,7 @@ import sys
 import time
 import csv
 
+import inventory
 import statefile
 
 HOME = os.path.expanduser("~")
@@ -374,25 +375,11 @@ SOURCE_CHAIN = {
 # ---- 行流解析与清洗 ----
 def iter_rows(csv_path):
     """流式解析 '"路径",大小' CSV。清洗 2**64-1（Everything 未知大小占位）、
-    负值、畸形行。这是全部分析的单一数据源。"""
-    with open(csv_path, "r", encoding="utf-8-sig", errors="replace") as f:
-        for line in f:
-            line = line.rstrip("\r\n")
-            if not line:
-                continue
-            try:
-                if line.startswith('"'):
-                    idx = line.rfind('",')
-                    p = line[1:idx].replace('""', '"')
-                    sz = int(line[idx + 2:])
-                else:
-                    p, sz = line.rsplit(",", 1)
-                    sz = int(sz)
-                if sz < 0 or sz >= 2 ** 63:
-                    sz = 0  # 占位/未知大小，不参与统计
-                yield p, sz
-            except (ValueError, IndexError):
-                continue
+    负值、畸形行。这是全部分析的单一数据源。
+
+    实现统一在 inventory.iter_rows：scan / rules / registry / apps / orphan
+    必须用同一口径，否则同一份清单在不同模块里会算出不同的目录树。"""
+    return inventory.iter_rows(csv_path)
 
 
 # ---- 启发式模式（负面素材库见 references/lessons-learned-windows.md）----
@@ -511,9 +498,13 @@ def combined_pass(csv_path, drive, min_dir_mb=10, big_mb=100,
 # ---- Everything 不可用时的回退：os.scandir 全盘遍历（写同样格式 CSV）----
 def walk_export_csv(drive, out_csv):
     """无 Everything 时保证全盘覆盖。慢（350 万文件约 30-90 分钟），
-    大磁盘强烈建议装 Everything。跳过 symlink 与无权限目录，并统计拒绝数量，
-    不再静默吞掉权限错误。"""
-    stats = {"files": 0, "denied": 0, "errors": []}
+    大磁盘强烈建议装 Everything。跳过 reparse point（junction / 符号链接）与无权限
+    目录，并统计拒绝数量，不再静默吞掉权限错误。
+
+    注意：Windows 上 junction 对 is_symlink() 返回 False，只判 symlink 会跟着
+    junction 递归——不仅虚增体积，遇到环还会一直转。必须看 st_file_attributes。"""
+    stats = {"files": 0, "denied": 0, "links_skipped": 0, "errors": []}
+    FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 
     def note(msg):
         if len(stats["errors"]) < 20:
@@ -525,11 +516,14 @@ def walk_export_csv(drive, out_csv):
                 with os.scandir(d) as it:
                     for e in it:
                         try:
-                            if e.is_symlink():
+                            st = e.stat(follow_symlinks=False)
+                            if getattr(st, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT \
+                                    or e.is_symlink():
+                                stats["links_skipped"] += 1
                                 continue
                             if e.is_file(follow_symlinks=False):
-                                sz = e.stat(follow_symlinks=False).st_size
-                                f.write('"%s",%d\n' % (e.path.replace('"', '""'), sz))
+                                f.write('"%s",%d\n' % (e.path.replace('"', '""'),
+                                                       st.st_size))
                                 stats["files"] += 1
                             elif e.is_dir(follow_symlinks=False):
                                 visit(e.path)
@@ -605,7 +599,7 @@ def dir_size_bytes(path):
             for e in it:
                 try:
                     st = e.stat(follow_symlinks=False)
-                    if st.st_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT:
+                    if getattr(st, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT:
                         continue
                     if e.is_file(follow_symlinks=False):
                         total += st.st_size
@@ -686,12 +680,25 @@ def scan_windows(opts):
         csv_path = os.path.join(tmpdir, "scan_%s.csv" % drive[0])
         detail = {"drive": drive, "source": None, "files": 0, "reused": False,
                   "denied": 0, "status": "ok", "fallbacks": [], "errors": []}
-        if opts.get("reuse_csv") and os.path.exists(csv_path) \
-                and os.path.getsize(csv_path) > 0:
+        reuse = None
+        if opts.get("reuse_csv"):
+            ident = inventory.csv_identity(csv_path)
+            max_age = float(opts.get("max_csv_age_hours", 24))
+            if ident is None or ident["size_bytes"] <= 0:
+                print("reuse-csv：%s 不存在或为空，重新导出" % csv_path, file=sys.stderr)
+            elif ident["age_hours"] > max_age:
+                print("reuse-csv：%s 已 %.1f 小时（上限 %.1f 小时），重新导出"
+                      % (csv_path, ident["age_hours"], max_age), file=sys.stderr)
+            else:
+                reuse = ident
+        if reuse:
             reused_drives.append(csv_path)  # 复用上次导出的清单，跳过重复导出
             detail["reused"] = True
             detail["source"] = "reused"
-            print("reused existing csv: %s" % csv_path, file=sys.stderr)
+            detail["csv"] = reuse
+            detail["data_captured_at"] = reuse["mtime"]
+            print("reused existing csv: %s（数据时间 %s）" % (csv_path, reuse["mtime"]),
+                  file=sys.stderr)
         else:
             picked = None
             for src in SOURCE_CHAIN[source]:
@@ -765,6 +772,19 @@ def scan_windows(opts):
                             ver_mb=ver_mb, top=top)
         detail["files"] = res["count"]
         coverage["files_scanned"] += res["count"]
+        ident = inventory.csv_identity(csv_path)
+        if ident:
+            detail.setdefault("csv", ident)
+            detail["csv"]["rows"] = res["count"]
+        if not detail.get("reused"):
+            detail["data_captured_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        elif res["count"] == 0:
+            # 复用的清单里没有该盘任何文件：清单与本盘不匹配，禁止当有效数据用
+            detail["status"] = "failed"
+            detail["errors"].append("复用的清单中没有该盘的任何文件，判定为与本盘不匹配")
+            coverage["partial"] = True
+            coverage["caveats"].append("%s 复用的清单与本盘不匹配（0 个文件），本盘未计入"
+                                       % drive)
         coverage["denied_dirs"] += detail["denied"]
         coverage["errors"].extend(detail["errors"])
         if detail["denied"]:
@@ -784,6 +804,12 @@ def scan_windows(opts):
         g["version_dirs"] = res["version_dirs"]
 
     coverage["reused_csv"] = reused_drives
+    coverage["reused"] = bool(reused_drives)
+    coverage["fresh"] = not reused_drives
+    if reused_drives:
+        coverage["caveats"].append(
+            "本轮复用了 %d 份旧清单（数据时间见 drives_detail[].data_captured_at），"
+            "未重新导出；不得当作本轮新扫描结果" % len(reused_drives))
     # 文件数为 0 但磁盘明显已用：数据源多半没有真正覆盖，不能报 complete
     used_bytes = 0
     for drive in drives:
@@ -799,7 +825,8 @@ def scan_windows(opts):
             % (used_bytes / 2**30))
     coverage["caveats"] = list(dict.fromkeys(coverage["caveats"]))
     coverage["errors"] = coverage["errors"][:30]
-    coverage["complete"] = not coverage["partial"]
+    # complete 含义是「本轮真的扫全了」：复用旧清单一律不算 complete
+    coverage["complete"] = not coverage["partial"] and not reused_drives
     coverage["method"] = "+".join(
         s for s in ("everything", "wiztree", "walk") if s in used) \
         or ("reused" if reused_drives else "none")
@@ -866,8 +893,32 @@ def scan_windows(opts):
     return system_info_windows(), groups, coverage, artifacts
 
 
+def build_file_inventory(coverage):
+    """把逐盘 CSV 身份汇总成顶层 file_inventory，供报告展示时间基准。
+
+    每份清单带：路径 / 字节数 / mtime / 行数 / 是否复用 / 数据采集时间。
+    """
+    coverage = coverage or {}
+    items = []
+    for d in coverage.get("drives_detail") or []:
+        c = d.get("csv")
+        if not isinstance(c, dict):
+            continue
+        items.append(dict(c, drive=d.get("drive"), reused=bool(d.get("reused")),
+                          data_captured_at=d.get("data_captured_at") or ""))
+    return {
+        "csv": items,
+        "rows": sum(int(x.get("rows") or 0) for x in items) if items else 0,
+        "reused": bool(coverage.get("reused")),
+        "fresh": bool(coverage.get("fresh", True)),
+        "note": "清单身份来自文件系统实测（大小 / mtime / 行数）；复用清单会标 reused",
+    }
+
+
 def main():
     started = time.time()
+    scan_id = "%s-%s" % (time.strftime("%Y%m%d%H%M%S"), os.urandom(3).hex())
+    started_at = time.strftime("%Y-%m-%d %H:%M:%S")
     if sys.platform == "darwin":
         system, groups = scan_macos()
         hierarchy = {
@@ -882,6 +933,9 @@ def main():
             "dev_caches": {"parent": "home", "children": [], "note": "与 home/其他组有路径重叠，分析时需去重"},
         }
         data = {
+            "scan_id": scan_id,
+            "scan_started_at": started_at,
+            "scan_finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "system": system, "groups": groups, "_hierarchy": hierarchy,
             "coverage": {"method": "du", "drives": ["/"],
@@ -896,6 +950,8 @@ def main():
                                "total_kb": 0, "total_h": "0 KB",
                                "rule": "macOS 不生成 CSV；调用方保存的 scan JSON "
                                        "在本轮结束后按 SKILL.md Step 5 询问是否删除"},
+            "file_inventory": {"csv": [], "rows": None, "reused": False,
+                               "fresh": True, "note": "macOS 不生成 CSV 清单"},
             "scan_seconds": round(time.time() - started, 1),
         }
         print(json.dumps(data, ensure_ascii=False, indent=2))
@@ -922,6 +978,8 @@ def main():
                     help="WizTree 以管理员模式导出（需已提权），走 MFT 且覆盖受保护目录")
     ap.add_argument("--reuse-csv", action="store_true", dest="reuse_csv",
                     help="reuse existing scan_<drive>.csv in temp dir instead of re-exporting")
+    ap.add_argument("--max-csv-age", type=float, default=24.0, dest="max_csv_age_hours",
+                    help="--reuse-csv 允许的最大清单年龄（小时），默认 24；超期自动重新导出")
     ap.add_argument("--min-dir", type=int, default=10, dest="min_dir_mb")
     ap.add_argument("--big", type=int, default=100, dest="big_mb")
     ap.add_argument("--cache", type=int, default=30, dest="cache_mb")
@@ -935,6 +993,7 @@ def main():
             "big_mb": args.big_mb, "cache_mb": args.cache_mb,
             "updater_mb": args.updater_mb, "ver_mb": args.ver_mb,
             "top": args.top, "tmpdir": None, "reuse_csv": args.reuse_csv,
+            "max_csv_age_hours": args.max_csv_age_hours,
             "wiztree_admin": args.wiztree_admin}
     if args.drives.strip():
         opts["drives"] = [d.strip() + ":\\" for d in args.drives.split(",") if d.strip()]
@@ -953,10 +1012,14 @@ def main():
         "running_apps": {"parent": None, "children": [], "note": "供 kill_processes 参考"},
     }
     data = {
+        "scan_id": scan_id,
+        "scan_started_at": started_at,
+        "scan_finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "system": system,
         "groups": groups,
         "coverage": coverage,
+        "file_inventory": build_file_inventory(coverage),
         "temp_artifacts": artifacts,
         "_hierarchy": hierarchy,
         "scan_seconds": round(time.time() - started, 1),

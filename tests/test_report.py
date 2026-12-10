@@ -1,0 +1,277 @@
+# -*- coding: utf-8 -*-
+"""阶段 D 报告能力测试：report_model 归一化 + 模板渲染。
+
+覆盖：
+- 双维度（清理性质 × 执行状态）不合并
+- 空间账本互斥、红档不计入候选
+- 「实际释放」必须经过复扫验证
+- 时间基准分开记录
+- 模板在最小 DOM 桩上能渲染出新区块（需要 node，缺失则跳过）
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPTS = os.path.join(ROOT, "scripts")
+sys.path.insert(0, SCRIPTS)
+
+import contracts  # noqa: E402
+import report_model  # noqa: E402
+from report_util import json_for_script  # noqa: E402
+
+TEMPLATE = os.path.join(ROOT, "assets", "report_template.html")
+NODE = shutil.which("node")
+
+
+def sample_analysis():
+    return {
+        "generated_at": "2026-12-10 12:00:00",
+        "scan_seconds": 12.5,
+        "system": {"os": "Windows 11", "build": "22631", "arch": "x64", "user": "me",
+                   "home": "C:\\Users\\me", "filesystem": "NTFS", "disk_name": "C:",
+                   "disk_total": "1 TB", "disk_used": "800 GB", "disk_free": "200 GB",
+                   "purgeable": "10 GB"},
+        "top5": [{"rank": 1, "tier": "green", "size": "约 12.3 GB", "type": "缓存",
+                  "name": "Chrome 缓存", "path": "C:\\cache\\chrome", "note": ""}],
+        "green": [{"name": "Chrome 缓存", "path": "C:\\cache\\chrome",
+                   "size_estimate": "约 12.3 GB", "kill_processes": ["chrome"],
+                   "trash_paths": ["C:\\cache\\chrome\\Code Cache"],
+                   "commands": [{"label": "手动", "cmd": "echo hi"}]}],
+        "yellow": [{"name": "下载目录", "path": "C:\\Users\\me\\Downloads", "size": "30 GB",
+                    "content_profile": "混合", "why_manual": "含用户文件",
+                    "disposal": "人工确认", "risk": "可能误删"}],
+        "red": [{"name": "微信数据", "path": "C:\\Users\\me\\Documents\\WeChat Files",
+                 "size": "50 GB", "why_keep": "聊天记录", "indirect_release": "应用内清理",
+                 "auto_reclaim": "", "app_paths": ["C:\\Users\\me\\Documents\\WeChat Files"]}],
+        "denied": ["C:\\Windows\\System32\\config"],
+        "summary": {"overview": "总览", "tier_stats": {"green": "12.3 GB", "yellow": "30 GB",
+                                                       "red": "50 GB"},
+                    "priority": ["先清缓存"], "long_term": ["卸载不用的软件"]},
+    }
+
+
+def probe_payload():
+    return {"assessed_at": "2026-12-10 12:05:00", "assessments": [
+        {"target_path": "C:\\cache\\chrome", "availability_status": "in_use",
+         "confidence": "high", "permission_status": "ok",
+         "blocking_processes": [{"pid": 1, "name": "chrome"}],
+         "caveats": ["检测到 1 个进程持有文件"]}]}
+
+
+class ReportModelTests(unittest.TestCase):
+    def test_default_exec_status_is_unknown_not_safe(self):
+        data, warnings = report_model.normalize(sample_analysis())
+        for tier in ("green", "yellow", "red"):
+            for it in data[tier]:
+                self.assertEqual(it["exec_status"], "unknown")
+                self.assertTrue(it["exec_caveats"])
+        self.assertEqual(warnings, [])
+
+    def test_nature_and_status_are_separate_fields(self):
+        data, _ = report_model.normalize(sample_analysis())
+        it = data["green"][0]
+        self.assertEqual(it["tier"], "green")
+        self.assertIn(it["exec_status"], contracts.EXEC_STATUS)
+        self.assertNotIn(it["exec_status"], contracts.NATURE)
+
+    def test_ledger_buckets_are_exclusive_and_exclude_red(self):
+        data, _ = report_model.normalize(sample_analysis())
+        led = data["ledger"]
+        self.assertEqual(led["errors"], [])
+        total = led["candidate_total"]["value"]
+        bucket_sum = sum(led["buckets"][k]["value"] for k in contracts.EXEC_STATUS)
+        self.assertEqual(bucket_sum, total)
+        # 红档 50 GB 不计入候选（候选 = 12.3 + 30 GB）
+        self.assertEqual(led["not_recommended_total"]["value"], 50 * 2 ** 30)
+        self.assertLess(total, 50 * 2 ** 30)
+        self.assertEqual(led["by_nature"]["red"]["value"], 50 * 2 ** 30)
+
+    def test_duplicate_path_is_counted_once(self):
+        """同一路径在绿灯与黄灯各列一次时，不能重复计入候选总量。"""
+        d = sample_analysis()
+        p = d["green"][0]["path"]
+        d["yellow"][0]["trash_paths"] = [p]
+        d["yellow"][0]["path"] = p
+        d["yellow"][0]["size"] = "5 GB"
+        data, warnings = report_model.normalize(d)
+        led = data["ledger"]
+        self.assertTrue(any("重复" in e for e in led["errors"]))
+        self.assertTrue(any("重复" in w for w in warnings))
+        # 黄灯那条与绿灯同路径，被跳过；只剩绿灯一项
+        self.assertEqual(led["items"], 1)
+        self.assertLess(led["candidate_total"]["value"], (12.3 + 30 + 5) * 2 ** 30)
+
+    def test_ledger_uses_scan_finish_time_when_available(self):
+        scan = {"scan_id": "s-9", "scan_finished_at": "2026-12-10 11:58:00"}
+        data, _ = report_model.normalize(sample_analysis(), scan=scan)
+        self.assertEqual(data["ledger"]["measured_at"], "2026-12-10 11:58:00")
+        self.assertEqual(data["ledger"]["candidate_total"]["measured_at"],
+                         "2026-12-10 11:58:00")
+
+    def test_string_size_is_marked_as_estimate(self):
+        data, _ = report_model.normalize(sample_analysis())
+        it = data["green"][0]
+        self.assertTrue(it["is_estimate"])
+        self.assertEqual(it["confidence"], "low")
+        self.assertIn("字符串估算", it["source"])
+
+    def test_explicit_size_bytes_is_not_estimate(self):
+        d = sample_analysis()
+        d["green"][0]["size_bytes"] = 12345678
+        d["green"][0]["is_estimate"] = False
+        data, _ = report_model.normalize(d)
+        it = data["green"][0]
+        self.assertEqual(it["size_bytes"], 12345678)
+        self.assertFalse(it["is_estimate"])
+
+    def test_unparsable_size_is_excluded_with_warning(self):
+        d = sample_analysis()
+        d["green"][0].pop("size_estimate")
+        d["green"][0]["size"] = "说不清"
+        data, warnings = report_model.normalize(d)
+        self.assertIsNone(data["green"][0]["size_bytes"])
+        self.assertTrue(any("无法解析大小" in w for w in warnings))
+
+    def test_probe_result_is_bound_to_item(self):
+        data, _ = report_model.normalize(sample_analysis(), probe=probe_payload())
+        it = data["green"][0]
+        self.assertEqual(it["exec_status"], "in_use")
+        self.assertEqual(it["exec_confidence"], "high")
+        self.assertTrue(it["needs_close_app"])
+        self.assertEqual(it["blocking_processes"][0]["name"], "chrome")
+
+    def test_probe_on_ancestor_dir_binds_to_child(self):
+        d = sample_analysis()
+        d["green"][0]["path"] = "C:\\cache\\chrome\\Code Cache"
+        data, _ = report_model.normalize(d, probe=probe_payload())
+        self.assertEqual(data["green"][0]["exec_status"], "in_use")
+
+    def test_no_actual_released_without_rescan(self):
+        d = sample_analysis()
+        d["before_after"] = {"executed_at": "2026-12-10 12:10:00",
+                             "actual_released_bytes": 999,
+                             "verification_status": "unverified"}
+        data, warnings = report_model.normalize(d)
+        ba = data["before_after"]
+        self.assertNotIn("actual_released_bytes", ba)
+        self.assertIn("未复扫验证", ba["actual_released_note"])
+        self.assertTrue(any("未经复扫验证" in w for w in warnings))
+
+    def test_verified_before_after_keeps_released(self):
+        d = sample_analysis()
+        d["before_after"] = {"executed_at": "2026-12-10 12:10:00",
+                             "rescan_at": "2026-12-10 12:20:00",
+                             "verification_status": "verified_by_rescan",
+                             "actual_released_bytes": 4096,
+                             "disk_used_before": "800 GB", "disk_used_after": "799.9 GB",
+                             "failed_paths": ["C:\\x"], "remaining_paths": [],
+                             "regenerated_paths": ["C:\\cache\\chrome"],
+                             "items": [{"path": "C:\\cache\\chrome", "before_bytes": 8192,
+                                        "after_bytes": 4096, "delta_bytes": 4096}]}
+        data, _ = report_model.normalize(d)
+        ba = data["before_after"]
+        self.assertEqual(ba["actual_released_bytes"], 4096)
+        self.assertEqual(ba["verification_status"], "verified_by_rescan")
+        self.assertEqual(ba["items"][0]["delta_bytes"], 4096)
+
+    def test_times_are_recorded_separately(self):
+        scan = {"scan_id": "s-1", "scan_started_at": "2026-12-10 11:50:00",
+                "scan_finished_at": "2026-12-10 11:58:00"}
+        env = {"captured_at": "2026-12-10 11:49:00"}
+        data, _ = report_model.normalize(sample_analysis(), scan=scan, env=env,
+                                         probe=probe_payload())
+        t = data["times"]
+        self.assertEqual(t["scan_id"], "s-1")
+        self.assertEqual(t["scan_started_at"], "2026-12-10 11:50:00")
+        self.assertEqual(t["env_captured_at"], "2026-12-10 11:49:00")
+        self.assertEqual(t["probe_assessed_at"], "2026-12-10 12:05:00")
+        self.assertEqual(t["report_generated_at"], "2026-12-10 12:00:00")
+        self.assertEqual(t["cleanup_executed_at"], "")   # 没执行就是空，不拿别的顶替
+        self.assertEqual(t["rescan_at"], "")
+
+    def test_measurement_fields_are_all_present(self):
+        data, _ = report_model.normalize(sample_analysis())
+        m = data["ledger"]["candidate_total"]
+        for k in ("value", "unit", "measured_at", "source", "scope", "confidence",
+                  "is_estimate"):
+            self.assertIn(k, m)
+
+    def test_recommended_action_defaults_by_tier_and_status(self):
+        d = sample_analysis()
+        d["green"][0]["exec_status"] = "pending_restart"
+        data, _ = report_model.normalize(d)
+        self.assertIn("重启", data["green"][0]["recommended_action"])
+        self.assertTrue(data["green"][0]["needs_reboot"])
+        self.assertIn("不建议", data["red"][0]["recommended_action"])
+
+    def test_cli_writes_normalized_json(self):
+        tmp = tempfile.mkdtemp(prefix="sa_rm_")
+        try:
+            src = os.path.join(tmp, "a.json")
+            out = os.path.join(tmp, "n.json")
+            with open(src, "w", encoding="utf-8") as f:
+                json.dump(sample_analysis(), f, ensure_ascii=False)
+            r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "report_model.py"),
+                                src, "--out", out],
+                               capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            with open(out, encoding="utf-8") as f:
+                data = json.load(f)
+            self.assertIn("ledger", data)
+            self.assertIn("times", data)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class ReportRenderTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="sa_rep_")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _build(self):
+        src = os.path.join(self.tmp, "analysis.json")
+        out = os.path.join(self.tmp, "report.html")
+        with open(src, "w", encoding="utf-8") as f:
+            json.dump(sample_analysis(), f, ensure_ascii=False)
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "build_report.py"),
+                            src, out, "--no-history"],
+                           capture_output=True, text=True, encoding="utf-8",
+                           env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(out, encoding="utf-8") as f:
+            return f.read()
+
+    def test_build_report_emits_new_blocks(self):
+        html = self._build()
+        self.assertIn("空间账本", html)
+        self.assertIn("时间基准", html)
+        self.assertIn("执行状态与可信度", html)
+        self.assertIn("renderLedger", html)
+        self.assertNotIn("__REPORT_DATA__", html)
+
+    def test_static_report_has_no_delete_config(self):
+        html = self._build()
+        self.assertIn("const DELETE = null;", html)
+
+    @unittest.skipUnless(NODE, "需要 node 才能在 DOM 桩上跑模板脚本")
+    def test_template_script_renders_without_error(self):
+        data, _ = report_model.normalize(sample_analysis(), probe=probe_payload())
+        data_path = os.path.join(self.tmp, "data.json")
+        with open(data_path, "w", encoding="utf-8") as f:
+            f.write(json_for_script(data))
+        r = subprocess.run([NODE, os.path.join(ROOT, "tests", "render_smoke.cjs"),
+                            TEMPLATE, data_path],
+                           capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("RENDER_OK", r.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

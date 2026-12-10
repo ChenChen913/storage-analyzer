@@ -20,10 +20,10 @@ CSV 格式："路径",大小（Everything 导出，无表头）；溢出值 >= 2
 """
 import os
 import sys
-import glob
 import time
 import argparse
 
+import inventory
 import statefile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -34,64 +34,22 @@ DIFF_FILE = os.path.join(STATE_DIR, "last_diff.json")
 
 def resolve_csvs(arg_csv):
     """--csv 可传多个；缺省自动发现 TEMP 下的 scan_*.csv，避免单盘误判。"""
-    if arg_csv:
-        return arg_csv
-    temp = os.environ.get("TEMP") or os.environ.get("TMP") or "."
-    found = sorted(glob.glob(os.path.join(temp, "scan_*.csv")))
-    return found or [os.path.join(temp, "scan_C.csv")]
+    return inventory.resolve_csvs(arg_csv)
 
 
 def load_csvs(paths):
     """合并多盘 CSV -> ({目录: 直接文件字节}, 实际读取的 CSV 数)"""
-    direct = {}
-    used = 0
-    for p in paths:
-        if not os.path.exists(p):
-            print(f"CSV 不存在，跳过: {p}", file=sys.stderr)
-            continue
-        used += 1
-        for d, sz in load_csv(p).items():
-            direct[d] = direct.get(d, 0) + sz
-    return direct, used
+    return inventory.load_direct(paths)
 
 
 def load_csv(csv_path):
     """读 Everything CSV -> {目录: 直接文件字节}"""
-    direct = {}
-    with open(csv_path, encoding="utf-8-sig", errors="replace") as f:
-        for line in f:
-            i = line.rfind('",')
-            if i < 0:
-                continue
-            p = line[1:i] if line.startswith('"') else line[:i].lstrip('"')
-            try:
-                sz = int(line[i + 2:].strip())
-            except ValueError:
-                continue
-            if sz >= 2**63 or sz < 0:
-                sz = 0
-            d = os.path.dirname(p)
-            direct[d] = direct.get(d, 0) + sz
-    return direct
+    return inventory.rows_to_direct(inventory.iter_rows(csv_path))
 
 
 def build_tree(direct):
-    """直接文件大小 -> 全树大小（先收祖先集合，再按路径长度降序传播）"""
-    tree = dict(direct)
-    all_dirs = set()
-    for d in tree:
-        parts = d.split('\\')
-        for k in range(1, len(parts) + 1):
-            all_dirs.add('\\'.join(parts[:k]))
-    for d in all_dirs:
-        tree.setdefault(d, 0)
-    for d in sorted(tree, key=len, reverse=True):
-        if tree[d] == 0 and d not in direct:
-            continue
-        parent = os.path.dirname(d)
-        if parent and parent in tree and parent != d:
-            tree[parent] += tree[d]
-    return tree
+    """直接文件大小 -> 全树大小（祖先补齐 + 按路径长度降序传播）"""
+    return inventory.build_tree(direct)
 
 
 def mtime2(p, max_depth=2, cur=0):
@@ -116,6 +74,25 @@ def mtime2(p, max_depth=2, cur=0):
 
 REG_DEFAULT = {"version": 1, "updated_at": "", "last_diff_check": "", "dirs": {}}
 
+HISTORY_KEEP = 24          # 每个目录最多保留多少个大小样本
+SAMPLE_MIN_INTERVAL = 86400  # 大小没变时至少隔 24 小时才再记一个样本
+
+
+def _append_sample(ent, size, now_str, now_ts):
+    """记录一个大小样本：大小变化就记，没变则至少隔一天记一次。
+
+    增长监测（growth.py）靠这些样本算增长速度；样本有上限，不会无限膨胀。
+    """
+    hist = ent.setdefault("history", [])
+    if not isinstance(hist, list):
+        hist = ent["history"] = []
+    last = hist[-1] if hist else None
+    if (isinstance(last, dict) and last.get("size") == size
+            and now_ts - (last.get("ts") or 0) < SAMPLE_MIN_INTERVAL):
+        return
+    hist.append({"at": now_str, "ts": int(now_ts), "size": int(size)})
+    del hist[:-HISTORY_KEEP]
+
 
 def normalize_reg(reg):
     """旧版本/手工改坏的档案 -> 补齐缺省字段，保证后续 .get 安全"""
@@ -139,6 +116,11 @@ def normalize_reg(reg):
         ent.setdefault("resurrected", 0)
         if not isinstance(ent["size"], (int, float)):
             ent["size"] = 0
+        hist = ent.get("history")
+        if not isinstance(hist, list):
+            hist = []
+        ent["history"] = [h for h in hist
+                          if isinstance(h, dict) and isinstance(h.get("size"), (int, float))]
         clean[d] = ent
     reg["dirs"] = clean
     return reg
@@ -176,6 +158,7 @@ def cmd_baseline(args):
     tree = build_tree(direct)
     reg = load_reg()
     now = time.strftime("%Y-%m-%d %H:%M:%S")
+    now_ts = time.time()
     seen = set()
     n_new = n_gone = 0
     thresh = args.min_mb * 2**20
@@ -187,7 +170,7 @@ def cmd_baseline(args):
         seen.add(d)
         ent = reg["dirs"].get(d)
         if ent is None:
-            reg["dirs"][d] = {
+            ent = reg["dirs"][d] = {
                 "size": sz, "mtime": mtime2(d), "tier": None, "note": "",
                 "first_seen": now, "last_seen": now,
                 "deleted": False, "resurrected": 0,
@@ -204,6 +187,7 @@ def cmd_baseline(args):
             # 注意必须先保存旧大小再 update，否则差值恒为 0。
             if abs(sz - old_size) > 10 * 2**20 or not ent.get("mtime"):
                 ent["mtime"] = mtime2(d)
+        _append_sample(ent, sz, now, now_ts)
 
     # 本轮没见到的 -> deleted
     for d, ent in reg["dirs"].items():

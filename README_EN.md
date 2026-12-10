@@ -7,15 +7,16 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
 </p>
 
-A disk-wide storage analysis Skill for AI agents: scan → three-tier grading → one-click deletion in the browser (permanent deletion included).
+A disk-wide storage analysis Skill for AI agents: environment check → scan → three-tier grading → execution-state probing → safe cleanup in the browser → post-cleanup verification.
 
-Version 0.3.1 ｜ 43 tests ｜ zero third-party dependencies
+Version 0.4.0 ｜ 192 tests (6 skipped by environment) ｜ zero third-party dependencies ｜ [benchmarks](docs_bench.md)
 
 ## Table of contents
 
 - [Why this project](#why-this-project)
 - [Quick start](#quick-start)
 - [Usage](#usage)
+- [Runtime behavior](#runtime-behavior)
 - [Configuration](#configuration)
 - [Project structure](#project-structure)
 - [Development](#development)
@@ -28,11 +29,13 @@ Version 0.3.1 ｜ 43 tests ｜ zero third-party dependencies
 
 Plenty of tools answer "which directory is the largest". This Skill answers the next question: **of the things taking up space, which can be deleted, how, and what happens if you do.**
 
-It is built for agents, not as another GUI analyzer. The whole workflow lives in `SKILL.md`; an agent reads it and decides how to scan, how to grade, and how to act. The 11 Python scripts are the tools it calls — you do not type them by hand.
+It is built for agents, not as another GUI analyzer. The whole workflow lives in `SKILL.md`; an agent reads it and decides how to scan, how to grade, and how to act. The 22 Python scripts are the tools it calls — you do not type them by hand.
 
 The author's direct motivation: a cleanup tool that an agent can drive directly and that remembers its conclusions across rounds.
 
 **The main difference from similar tools is cross-round memory.** Round 1 writes every directory of 20 MB or more into `state/registry.json`; round 2 starts from the incremental list produced by `registry.py diff` instead of re-reading everything. Without that layer, the same path shows up as a "new finding" every round and gets analyzed again.
+
+0.4.0 adds a second layer: trust. Every number carries its own time, source, scope and confidence; "should this be cleaned" and "can it be cleaned right now" are two separate dimensions; and the actual released size only appears in the report after a verified re-scan.
 
 ## Quick start
 
@@ -44,58 +47,80 @@ Requirements:
 
 The repository ships no installer. Put the whole directory into your agent's skills path; on the machine this was developed on it lives at `~/.agents/skills/storage-analyzer`.
 
-Three steps for one full analysis:
+Four steps for one full analysis:
 
 ```sh
+# 0. Environment check (read-only, tens of seconds)
+python scripts/environment.py --drives C,D --out "%TEMP%\storage_env.json"
+
 # 1. Scan all fixed drives; writes one JSON plus one CSV per drive
 python scripts/scan.py --out "%TEMP%\storage_scan.json"
 
-# 2. Incremental audit (pass every CSV when you have multiple drives)
+# 2. Pick the audit depth, then run the incremental audit (pass every CSV)
+python scripts/audit.py plan --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv" --scan "%TEMP%\storage_scan.json"
 python scripts/rules.py  --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv" --out "%TEMP%\rules_hits.json"
 python scripts/orphan.py --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv" --min-mb 50 --out "%TEMP%\orphans.json"
 python scripts/apps.py   build --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv"
 python scripts/registry.py diff --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv"
 
-# 3. Write the analysis JSON, then start the report server
-python scripts/server.py "%TEMP%\storage_analysis.json"
+# 3. Probe the candidates, write the analysis JSON, start the report server
+python scripts/probe.py --paths "<candidate>" --env "%TEMP%\storage_env.json" --out "%TEMP%\probe.json"
+python scripts/server.py "%TEMP%\storage_analysis.json" --scan "%TEMP%\storage_scan.json" --env "%TEMP%\storage_env.json" --probe "%TEMP%\probe.json"
 ```
 
-You write `storage_analysis.json` yourself in step 3. The schema is in the header comment of `scripts/build_report.py`.
+You write `storage_analysis.json` yourself in step 3. The schema is in the header comment of `scripts/build_report.py` and in [references/report-data-contract.md](references/report-data-contract.md).
 
 ## Usage
 
 ```mermaid
 flowchart LR
-    A[scan.py<br/>full scan] --> B[scan_C.csv / scan_D.csv<br/>path,size]
-    B --> C[rules / orphan<br/>apps / registry]
-    C --> D[analysis JSON]
-    D --> E[server.py<br/>local report server]
-    E --> F[browser<br/>item-by-item cleanup]
+    A[environment.py<br/>env check] --> B[scan.py<br/>full scan]
+    B --> C[scan_C.csv / scan_D.csv<br/>path,size]
+    C --> D[audit.py depth<br/>rules / orphan / apps / registry]
+    D --> E[probe.py<br/>execution state]
+    E --> F[analysis JSON]
+    F --> G[server.py<br/>local report server]
+    G --> H[browser<br/>trash / authorized delete]
+    H --> I[verify.py<br/>re-scan and verify]
 ```
 
 **Automatic data-source fallback**: Everything → WizTree → a full `os.scandir` walk. All three export the same `path,size` CSV, so downstream aggregation is identical. `--source` forces one of them.
 
-**Scan confidence** lives in the `coverage` field: `complete` / `partial` / `limited` / `suspect`. `suspect=true` means the file count is 0 while the disk is in use — never base a cleanup decision on that result.
+**Scan confidence** lives in the `coverage` field: `complete` / `partial` / `limited` / `suspect`, plus `reused` when an existing CSV was reused. `suspect=true` means the file count is 0 while the disk is in use — never base a cleanup decision on that result.
 
-**Three tiers**:
+**Three tiers** (cleanup nature):
 
 | Tier | Meaning | Available in the browser |
 |---|---|---|
-| 🟢 Auto-cleanable | Pure cache, temp files, leftover installers, regenerable | Move to Recycle Bin / delete permanently |
+| 🟢 Auto-cleanable | Pure cache, temp files, leftover installers, regenerable | Move to Recycle Bin (permanent delete only with `--allow-rm` + per-path grant) |
 | 🟡 Needs judgment | Contains user data or costs something to decide | Move to Recycle Bin / open folder |
 | 🔴 Handle with care | You may want it, but do not delete by hand — uninstall properly | Open folder |
+
+**Execution state** (a second, independent dimension measured by `probe.py`): `likely_available` / `in_use` / `permission_blocked` / `pending_restart` / `user_keep` / `unknown`. A green item can still be temporarily unavailable because a process holds it; the report says why instead of pretending otherwise.
 
 Actual output from the report server (counts vary with the scan):
 
 ```text
-$ python scripts/server.py "%TEMP%\storage_analysis.json"
+$ python scripts/server.py "%TEMP%\storage_analysis.json" --scan "%TEMP%\storage_scan.json"
 报告服务已启动：http://127.0.0.1:30228/
 绿灯可删 40 项 | 黄灯可移回收站/打开文件夹 15 项 | 页面上点
-永久删除：已启用（默认）。不可恢复，请逐项确认；只想要可逆模式就加 --no-allow-rm。
+权限级别：L1 移回收站（默认）。
+永久删除：关闭（默认）。需要时加 --allow-rm 启动并在网页逐路径授权。
+L3 永不删除：系统目录、用户文档/下载/桌面、应用数据库、登录态、凭据与源码仓库。
 允许的根目录：<user profile> | C:\Program Files | C:\Program Files (x86)
+用完按 Ctrl+C 停止服务（服务关掉后按钮与授权立即失效）
 ```
 
-The server binds `127.0.0.1` on a random port with a fresh token per session. Stop the server and the browser buttons stop working immediately.
+The server binds `127.0.0.1` on a random port with a fresh token per session. Stop the server and the browser buttons plus every grant stop working immediately; `--status` reports whether the last session is still alive.
+
+## Runtime behavior
+
+- **Service lifecycle**: startup writes `state/server.json` (pid / port / session / report / flags). Ctrl+C or closing the window invalidates buttons and grants. If the process died, `--status` still shows the last session; a restart gets a new port and token.
+- **Grants are not persisted**: L2 grants live in process memory and are bound to the report fingerprint + exact path + TTL (default 600 s) + single use. A new report, a restart, or a timeout all require granting again.
+- **Old reports never apply to a new scan**: once the report fingerprint changes, old pages and old grants get 403.
+- **Intermediate CSVs**: `scan_<drive>.csv` must stay until the report is delivered (incremental audit and re-scan need it). They stay reusable for `--reuse-csv` for 24 hours by default; delete them only after the user confirms no re-scan, and only the `scan_*.csv` / `scan_*.csv.wiz` files this tool created.
+- **Multiple reports**: run one server instance per report. Otherwise an old page can act on paths from a new report.
+- **Cross-shell**: `python` or `py -3` on Windows, `python3` on macOS; replace `%TEMP%` with `$TMPDIR` or `/tmp` in bash.
 
 ## Configuration
 
@@ -103,7 +128,7 @@ Environment variables:
 
 | Name | Required | Default | Description |
 |---|---|---|---|
-| `STORAGE_ANALYZER_STATE` | No | `<repo>/state` | Overrides the state directory (`registry.json`, `audit.jsonl`) |
+| `STORAGE_ANALYZER_STATE` | No | `<repo>/state` | Overrides the state directory (`registry.json`, `audit.jsonl`, `server.json`) |
 | `STORAGE_ANALYZER_WIZTREE` | No | auto-detected | Path to the WizTree executable, for the portable build |
 | `TEMP` / `TMP` | No | system temp | Where the intermediate scan CSVs are written |
 
@@ -114,7 +139,8 @@ Main `scan.py` flags:
 | `--drives` | all fixed drives | Comma separated, e.g. `C,D` |
 | `--source` | `auto` | `auto` / `everything` / `wiztree` / `walk` |
 | `--wiztree-admin` | off | Export through an elevated path, covers protected directories |
-| `--reuse-csv` | off | Reuse existing CSVs, skip the export phase |
+| `--reuse-csv` | off | Reuse existing CSVs, skip the export phase (identity and age are validated) |
+| `--max-csv-age` | `24` | Maximum age in hours for reused CSVs; older ones are rejected |
 | `--min-dir` | `10` | Minimum MB threshold for directory aggregation |
 | `--top` | `80` | Cap on items per output group |
 | `--out` | empty | Write JSON to a file; stdout when empty |
@@ -123,11 +149,27 @@ Main `server.py` flags:
 
 | Flag | Default | Description |
 |---|---|---|
-| `--allow-rm` | on | Kept for old commands; behaves the same as the default |
-| `--no-allow-rm` | — | Disable permanent deletion, Recycle Bin only |
+| `--allow-rm` | **off** | Open L2 permanent deletion; still requires a per-path grant in the browser |
+| `--no-allow-rm` | — | Explicitly disable permanent deletion (already the default) |
+| `--read-only` | off | L0: open-folder only, no deletion |
+| `--grant-ttl` | `600` | Grant lifetime in seconds |
 | `--allow-root PATH` | `%USERPROFILE%` and the two `Program Files` roots | Extra allowed root, repeatable |
 | `--port` | `0` | Listen port, 0 means random |
 | `--no-browser` | off | Do not open a browser on start |
+| `--status` | — | Print the previous session state (pid / port / alive) and exit |
+| `--scan` / `--env` / `--probe` | empty | This round's scan / env / probe JSON for time basis and execution state |
+
+Other scripts:
+
+| Script | Main flags |
+|---|---|
+| `environment.py` | `--drives`, `--candidates`, `--timeout`, `--out` |
+| `probe.py` | `--paths`, `--env`, `--max-files`, `--max-depth`, `--no-write-probe`, `--out` |
+| `inspector.py` | `types` / `big` / `apps` / `userdata` / `caches` / `tree` / `risk` / `denied` / `all`; `--csv`, `--path`, `--depth`, `--min-mb`, `--timeout`, `--out` |
+| `audit.py` | `plan` / `commit`; `--mode`, `--csv`, `--scan`, `--force`, `--out` |
+| `growth.py` | `--csv`, `--days`, `--min-mb`, `--registry`, `--audit-log`, `--out` |
+| `verify.py` | `snapshot` / `compare`; `--paths`, `--drive`, `--before`, `--out` |
+| `act.py` | `--report`, `--mode trash|open`, `--paths`, `--allow-root`, `--yes` (no rm) |
 
 Always prefer `--out`. PowerShell's `>` writes UTF-8 with a BOM, and `json.load` then fails outright.
 
@@ -138,21 +180,31 @@ storage-analyzer/
 ├── SKILL.md              # Skill entry: workflow, rules, progressive-disclosure index
 ├── scripts/
 │   ├── scan.py           # Full scan, data-source fallback, JSON + CSV output
+│   ├── environment.py    # Pre-scan environment check (read-only)
+│   ├── probe.py          # Execution-state probing (locks / permissions / reboot)
 │   ├── rules.py          # Rule engine: grouped cleanup candidates
 │   ├── orphan.py         # Uninstall residue: data directory present, app gone
 │   ├── apps.py           # App registry and the "unreviewed" list
-│   ├── registry.py       # Cross-round archive: baseline / diff / mark / stats
-│   ├── drilldown.py      # Drill into a single directory
+│   ├── registry.py       # Cross-round archive: baseline / diff / mark / stats + size samples
+│   ├── audit.py          # Adaptive audit: light / standard / full
+│   ├── growth.py         # Growth monitoring and proactive suggestions
+│   ├── inspector.py      # Deep analysis: types / big files / apps / user data / caches
+│   ├── drilldown.py      # Single-directory drill-down (live / inventory modes)
+│   ├── inventory.py      # CSV parsing, directory tree, file-type and app profiles
+│   ├── contracts.py      # Data contracts and the mutually exclusive space ledger
+│   ├── report_model.py   # Report normalization: two dimensions + ledger + time basis
 │   ├── build_report.py   # Inject analysis JSON into the template, emit static report
-│   ├── server.py         # Local report server + delete API
+│   ├── server.py         # Local report server + four-level permission API
+│   ├── act.py            # CLI execution entry (trash / open only)
+│   ├── safety.py         # Single safety layer: path checks, L3 protection, snapshots, grants
+│   ├── verify.py         # Before/after measurement and verification
 │   ├── history.py        # "New finding / resurrected" badges in the report
 │   ├── statefile.py      # Atomic state writes and cross-process locks
 │   └── report_util.py    # Escaping before template injection
-├── references/           # 16 reference documents, split by scenario
+├── references/           # 20 reference documents, split by scenario
 ├── assets/
 │   └── report_template.html
-├── tests/
-│   └── test_storage_analyzer.py
+├── tests/                # 192 unit tests + render smoke + benchmark script
 └── state/                # Runtime state, ignored by .gitignore
 ```
 
@@ -162,13 +214,26 @@ storage-analyzer/
 # Syntax check (the one CI runs)
 python -m py_compile scripts/*.py
 
-# Unit tests: 43 total, 2 real-Recycle-Bin cases skipped by default
+# Unit tests: 192 pass, 6 skipped by environment (real Recycle Bin / symlink privileges / missing node)
 python -m unittest discover -s tests -v
+
+# Benchmarks (optional; creates a synthetic inventory of up to 225 MB)
+python tests/bench.py --rows 100000,1000000,3000000 --out docs_bench.md
 ```
 
 CI lives in `.github/workflows/tests.yml`: Ubuntu + Windows matrix, Python 3.11, running exactly those two commands.
 
-Real Recycle Bin cases run only with `SA_REAL_RECYCLE=1`, and they leave test entries in your Recycle Bin.
+Real Recycle Bin cases run only with `SA_REAL_RECYCLE=1`, and they leave test entries in your Recycle Bin. The template render smoke test needs `node` and is skipped when it is missing.
+
+**Measured performance** (synthetic inventory, Windows 11 / Python 3.12, see [docs_bench.md](docs_bench.md)):
+
+| Rows | Read | Tree build | Multi-dim aggregation | Peak tree memory |
+|---|---|---|---|---|
+| 100,000 | 0.04 s | 0.26 s | 0.62 s | ~0.1 MB |
+| 1,000,000 | 0.45 s | 2.68 s | 5.21 s | ~0.1 MB |
+| 3,000,000 | 1.25 s | 8.22 s | 16.01 s | ~0.1 MB |
+
+The inventory is streamed, so memory does not grow linearly with row count.
 
 ## FAQ
 
@@ -178,8 +243,17 @@ Real Recycle Bin cases run only with `SA_REAL_RECYCLE=1`, and they leave test en
 **What if neither Everything nor WizTree is installed?**
 It falls back to a full `os.scandir` walk. It works, but a million files takes tens of minutes. With either index tool, a single drive usually takes a dozen seconds.
 
-**Some items in the report have no "Move to Recycle Bin" button?**
-The item has no `trash_paths`, or its path is outside the allowed roots. For another drive, start with `--allow-root "D:\"`.
+**Some items have no "Move to Recycle Bin" button?**
+The item has no `trash_paths`, or its path is outside the allowed roots. When the execution state is `in_use` / `permission_blocked` / `pending_restart` the button is still there, but the card shows the blocking process or reason; a failed click reports per-item errors and never degrades to a more dangerous operation.
+
+**Clicking "delete permanently" returns 403?**
+Permanent deletion is off by default in 0.4.0. Either the server was started without `--allow-rm`, the confirmation phrase was wrong, the grant expired (600 s default), the report changed (fingerprint), or the server restarted (grants are in-memory). Grant again in the browser; do not work around it.
+
+**Can I still click delete on the previous report?**
+No. After a restart or a report change, old buttons and grants are invalid. Start the server again and open the new URL; `--status` shows whether the last session is alive.
+
+**`--reuse-csv` says the inventory is too old?**
+Only inventories younger than 24 hours are reused by default (`--max-csv-age`). You can widen it explicitly, but the result is marked `reused` and `complete=false` — it is not full coverage.
 
 **Reading the JSON in PowerShell fails with `Unexpected UTF-8 BOM`?**
 `>` writes UTF-8 with a BOM. Use each script's `--out` flag instead; they write UTF-8 without a BOM.
@@ -187,11 +261,12 @@ The item has no `trash_paths`, or its path is outside the allowed roots. For ano
 ## Known limitations
 
 - **Linux is unsupported**: `scan.py` returns `unsupported_platform` there.
-- **macOS is unverified**: the upstream implementation and trash-deletion logic are kept, but this repository never validated them.
+- **macOS is unverified**: the upstream implementation and trash-deletion logic are kept, but this repository never validated them; Restart Manager probing and update/reboot detection return `unknown` or are inapplicable there.
 - **Blind spots without admin rights**: a normal-privilege WizTree export cannot read `WindowsApps` and similar protected directories, and then `coverage.limited=true`. Volume Shadow Copy storage (`System Volume Information`) is never readable, so totals show a gap.
-- **Browser deletion covers `%USERPROFILE%` and `Program Files` by default**: other drives need an explicit `--allow-root`.
-- **No sensitive-path denylist as of 0.3.1**: the home root, `AppData` and `System32` really get deleted when they appear in the report allowlist, with no Recycle Bin safety net. This is a deliberate design choice, not a defect.
-- **No "one-click wipe everything"**: every cleanup needs an explicit path list.
+- **L3 protection also blocks some real junk**: installers in Downloads, temp files on the Desktop, large folders under `Documents` can only be handled by hand. This is a deliberate trade-off — fewer deletions, fewer mistakes.
+- **Probing has sampling limits**: large directories are sampled (200 files, depth 2), so a lock deep inside may be missed. `likely_available` only means "you can try now".
+- **Actual released size needs a re-scan**: without `verify.py compare` the report shows "unverified" instead of a number.
+- **No "one-click wipe everything"**: every cleanup needs an explicit path list and, for L2, a per-path grant.
 
 ## Contributing
 
@@ -204,3 +279,8 @@ For a new cleanup rule, add it to `RULES` in `scripts/rules.py` and add a test. 
 [MIT](LICENSE) © 2026 数字生命卡兹克 (Digital Life Kazike)
 
 This repository is adapted from `storage-analyzer` in [KKKKhazix/khazix-skills](https://github.com/KKKKhazix/khazix-skills). Only that single skill is modified and published here; see [NOTICE](NOTICE) for attribution and the exact scope of changes.
+
+
+
+
+

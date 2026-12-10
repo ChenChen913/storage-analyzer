@@ -21,12 +21,12 @@ InstallLocation）和用户侧数据目录（Roaming、Local、家目录点目�
 import os
 import re
 import sys
-import glob
 import json
 import time
 import argparse
 import winreg
 
+import inventory
 import statefile
 
 from orphan import norm, ALIAS, INFRA, mtime2
@@ -99,42 +99,8 @@ def variants(name):
 
 
 def load_csv_tree(paths):
-    """多个 Everything CSV -> {目录: 全树大小}"""
-    direct = {}
-    used = 0
-    for p in paths:
-        if not os.path.exists(p):
-            print(f"CSV 不存在，跳过: {p}", file=sys.stderr)
-            continue
-        used += 1
-        with open(p, encoding="utf-8-sig", errors="replace") as f:
-            for line in f:
-                i = line.rfind('",')
-                if i < 0:
-                    continue
-                path = line[1:i] if line.startswith('"') else line[:i].lstrip('"')
-                try:
-                    sz = int(line[i + 2:].strip())
-                except ValueError:
-                    continue
-                if sz >= 2**63 or sz < 0:
-                    sz = 0
-                d = os.path.dirname(path)
-                direct[d] = direct.get(d, 0) + sz
-    tree = dict(direct)
-    all_dirs = set()
-    for d in tree:
-        parts = d.split("\\")
-        for k in range(1, len(parts) + 1):
-            all_dirs.add("\\".join(parts[:k]))
-    for d in all_dirs:
-        tree.setdefault(d, 0)
-    for d in sorted(tree, key=len, reverse=True):
-        if tree[d] == 0 and d not in direct:
-            continue
-        parent = os.path.dirname(d)
-        if parent and parent in tree and parent != d:
-            tree[parent] += tree[d]
+    """多个 Everything CSV -> ({目录: 全树大小}, 实际读取数)；实现统一在 inventory。"""
+    tree, _direct, used = inventory.load_tree(paths)
     return tree, used
 
 
@@ -325,11 +291,7 @@ def store_locked(fn):
 
 
 def resolve_csvs(arg_csv):
-    if arg_csv:
-        return arg_csv
-    temp = os.environ.get("TEMP") or os.environ.get("TMP") or "."
-    found = sorted(glob.glob(os.path.join(temp, "scan_*.csv")))
-    return found or [os.path.join(temp, "scan_C.csv")]
+    return inventory.resolve_csvs(arg_csv)
 
 
 @store_locked

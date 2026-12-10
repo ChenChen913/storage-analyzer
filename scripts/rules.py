@@ -21,10 +21,11 @@
 import os
 import re
 import sys
-import glob
 import json
 import argparse
 from collections import defaultdict
+
+import inventory
 
 # ---------- 规则表：从 2026-10-15 六轮实战提炼，可持续追加 ----------
 
@@ -48,57 +49,21 @@ PLUGIN_CACHE_RE = re.compile(r"[\\/]plugins[\\/]$", re.IGNORECASE)
 
 
 def load_csv(csv_path):
-    """返回 [(路径, 大小), ...] 全量文件清单
+    """返回 [(路径, 大小), ...] 全量文件清单。
 
-    用 utf-8-sig 读取：Everything 导出的 CSV 常带 BOM，按固定列偏移截取路径时
-    BOM 会顶掉开头的引号，导致同一个目录被拆成两个键（实战中表现为同组缓存
-    被拆散、漏删）。"""
-    out = []
-    with open(csv_path, encoding="utf-8-sig", errors="replace") as f:
-        for line in f:
-            i = line.rfind('",')
-            if i < 0:
-                continue
-            p = line[1:i] if line.startswith('"') else line[:i].lstrip('"')
-            try:
-                sz = int(line[i + 2:].strip())
-            except ValueError:
-                continue
-            if sz >= 2**63 or sz < 0:
-                sz = 0
-            out.append((p, sz))
-    return out
+    实现统一在 inventory.iter_rows（utf-8-sig + 占位值清洗 + 引号还原），
+    rules / registry / apps / orphan / scan 共用同一口径。"""
+    return list(inventory.iter_rows(csv_path))
 
 
 def resolve_csvs(arg_csv):
-    if arg_csv:
-        return arg_csv
-    temp = os.environ.get("TEMP") or os.environ.get("TMP") or "."
-    found = sorted(glob.glob(os.path.join(temp, "scan_*.csv")))
-    return found or [os.path.join(temp, "scan_C.csv")]
+    return inventory.resolve_csvs(arg_csv)
 
 
 def dsize_from_files(files):
-    """文件清单 -> {目录: 直接文件字节} -> 全树"""
-    direct = defaultdict(int)
-    for p, sz in files:
-        d = os.path.dirname(p)
-        direct[d] += sz
-    tree = dict(direct)
-    all_dirs = set()
-    for d in tree:
-        parts = d.split('\\')
-        for k in range(1, len(parts) + 1):
-            all_dirs.add('\\'.join(parts[:k]))
-    for d in all_dirs:
-        tree.setdefault(d, 0)
-    for d in sorted(tree, key=len, reverse=True):
-        if tree[d] == 0 and d not in direct:
-            continue
-        parent = os.path.dirname(d)
-        if parent and parent in tree and parent != d:
-            tree[parent] += tree[d]
-    return tree, direct
+    """文件清单 -> ({目录: 全树大小}, {目录: 直接文件字节})"""
+    direct = inventory.rows_to_direct(files)
+    return inventory.build_tree(direct), direct
 
 
 def main():

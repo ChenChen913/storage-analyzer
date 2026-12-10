@@ -23,6 +23,8 @@ import time
 import argparse
 import difflib
 
+import inventory
+
 try:
     import winreg
 except ImportError:  # 非 Windows：模块仍可导入，注册表证据按“不可用”处理
@@ -64,13 +66,29 @@ def norm(name):
 
 
 def dsize(p):
+    """实测目录大小（os.scandir，跳过 reparse point 与无权限项）。
+
+    原来用 os.walk：Windows 上 junction 对 islink() 返回 False，os.walk 会跟着
+    链接递归，把链接目标重复计入（pnpm store 实测幻增 61GB）。"""
     total = 0
-    for root, dirs, fs in os.walk(p, onerror=lambda e: None):
-        for f in fs:
-            try:
-                total += os.path.getsize(os.path.join(root, f))
-            except OSError:
-                pass
+    stack = [p]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for e in it:
+                    try:
+                        st = e.stat(follow_symlinks=False)
+                        if getattr(st, "st_file_attributes", 0) & 0x400:
+                            continue
+                        if e.is_dir(follow_symlinks=False):
+                            stack.append(e.path)
+                        elif e.is_file(follow_symlinks=False):
+                            total += st.st_size
+                    except OSError:
+                        pass
+        except OSError:
+            pass
     return total
 
 
@@ -251,37 +269,9 @@ def match_installed(nb, alias_hit, installed):
 
 
 def load_csv_tree(csv_path):
-    """CSV -> {目录: 子树大小}（含祖先传播）"""
-    direct = {}
-    with open(csv_path, encoding="utf-8-sig", errors="replace") as f:
-        for line in f:
-            i = line.rfind('",')
-            if i < 0:
-                continue
-            p = line[1:i] if line.startswith('"') else line[:i].lstrip('"')
-            try:
-                sz = int(line[i + 2:].strip())
-            except ValueError:
-                continue
-            if sz >= 2**63 or sz < 0:
-                sz = 0
-            d = os.path.dirname(p)
-            direct[d] = direct.get(d, 0) + sz
-    tree = dict(direct)
-    all_dirs = set()
-    for d in tree:
-        parts = d.split('\\')
-        for k in range(1, len(parts) + 1):
-            all_dirs.add('\\'.join(parts[:k]))
-    for d in all_dirs:
-        tree.setdefault(d, 0)
-    for d in sorted(tree, key=len, reverse=True):
-        if tree[d] == 0 and d not in direct:
-            continue
-        parent = os.path.dirname(d)
-        if parent and parent in tree and parent != d:
-            tree[parent] += tree[d]
-    return tree
+    """CSV -> {目录: 子树大小}（含祖先传播）；实现统一在 inventory。"""
+    return inventory.build_tree(
+        inventory.rows_to_direct(inventory.iter_rows(csv_path)))
 
 
 def main():

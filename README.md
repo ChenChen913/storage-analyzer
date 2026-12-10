@@ -7,9 +7,9 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
 </p>
 
-给 AI Agent 用的全盘存储分析 Skill：扫描 → 三灯分级 → 网页一键删除（含永久删除）。
+给 AI Agent 用的全盘存储分析 Skill：环境体检 → 扫描 → 三灯分级 → 执行状态探测 → 网页内安全处置 → 复扫验证。
 
-当前版本 0.3.1 ｜ 43 项测试 ｜ 零第三方依赖
+当前版本 0.4.0 ｜ 192 项测试（6 项按环境跳过） ｜ 零第三方依赖 ｜ [性能基准](docs_bench.md)
 
 ## 目录
 
@@ -28,11 +28,13 @@
 
 已经有很多工具能回答「哪个目录最大」。这个 Skill 想回答的是下一个问题：**这些占地方的东西，哪些能删、怎么删、删了会怎样。**
 
-它是给 Agent 用的，不是又一个 GUI 分析器。整个流程写在 `SKILL.md` 里，Agent 读完之后自己决定怎么扫、怎么分级、怎么处置；11 个 Python 脚本是它调用的工具，不需要你手动敲。
+它是给 Agent 用的，不是又一个 GUI 分析器。整个流程写在 `SKILL.md` 里，Agent 读完之后自己决定怎么扫、怎么分级、怎么处置；22 个 Python 脚本是它调用的工具，不需要你手动敲。
 
 作者做这件事的直接动机：想要一个能被 Agent 直接调用、跨轮记住结论的清理工具。
 
 **与同类方案的主要差异是跨轮记忆。** 第 1 轮把每个 ≥20MB 目录的定性写进 `state/registry.json`，第 2 轮从 `registry.py diff` 的增量清单开始，而不是每次从零重看一遍。没有这一层，同一条路径会在每一轮被当成「新发现」重复分析。
+
+0.4.0 起还多了一层「可信」：每个数字都带时间、来源、范围与可信度；「该不该清」和「现在能不能清」分成两个维度；实际释放量必须复扫验证才写进报告。工具不该把一个估算值说得像实测值。
 
 ## 快速开始
 
@@ -44,58 +46,71 @@
 
 仓库不含安装脚本。把整个目录放进宿主 Agent 的 skills 路径即可，本机实测位置是 `~/.agents/skills/storage-analyzer`。
 
-三步跑完一次分析：
+四步跑完一次分析：
 
 ```sh
+# 0. 环境体检（只读，几十秒）：系统版本、权限、更新/待重启、磁盘压力
+python scripts/environment.py --drives C,D --out "%TEMP%\storage_env.json"
+
 # 1. 全盘扫描，产出 JSON 与每盘一份 CSV
 python scripts/scan.py --out "%TEMP%\storage_scan.json"
 
-# 2. 增量审计（多盘要把 CSV 全传）
+# 2. 决定审计强度，再跑增量审计（多盘要把 CSV 全传）
+python scripts/audit.py plan --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv" --scan "%TEMP%\storage_scan.json"
 python scripts/rules.py  --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv" --out "%TEMP%\rules_hits.json"
 python scripts/orphan.py --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv" --min-mb 50 --out "%TEMP%\orphans.json"
 python scripts/apps.py   build --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv"
 python scripts/registry.py diff --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv"
 
-# 3. 写 analysis JSON 后起报告服务
-python scripts/server.py "%TEMP%\storage_analysis.json"
+# 3. 探测候选能不能动，写 analysis JSON 后起报告服务
+python scripts/probe.py --paths "<候选目录>" --env "%TEMP%\storage_env.json" --out "%TEMP%\probe.json"
+python scripts/server.py "%TEMP%\storage_analysis.json" --scan "%TEMP%\storage_scan.json" --env "%TEMP%\storage_env.json" --probe "%TEMP%\probe.json"
 ```
 
-第 3 步的 `storage_analysis.json` 要自己写，结构见 `scripts/build_report.py` 顶部注释。
+第 3 步的 `storage_analysis.json` 要自己写，结构见 `scripts/build_report.py` 顶部注释与 [references/report-data-contract.md](references/report-data-contract.md)。
 
 ## 用法
 
 ```mermaid
 flowchart LR
-    A[scan.py<br/>全盘扫描] --> B[scan_C.csv / scan_D.csv<br/>路径,大小]
-    B --> C[rules / orphan<br/>apps / registry]
-    C --> D[analysis JSON]
-    D --> E[server.py<br/>本地报告服务]
-    E --> F[浏览器逐项清理]
+    A[environment.py<br/>环境体检] --> B[scan.py<br/>全盘扫描]
+    B --> C[scan_C.csv / scan_D.csv<br/>路径,大小]
+    C --> D[audit.py 选档<br/>rules / orphan / apps / registry]
+    D --> E[probe.py<br/>执行状态探测]
+    E --> F[analysis JSON]
+    F --> G[server.py<br/>本地报告服务]
+    G --> H[网页内移回收站/授权删除]
+    H --> I[verify.py<br/>复扫验证实际释放]
 ```
 
 **数据源自动降级**：Everything → WizTree → `os.scandir` 全盘遍历。三者导出的都是同一份「路径,大小」CSV，后续聚合完全一致。`--source` 可以强制指定其中一个。
 
-**扫描可信度**写在输出的 `coverage` 字段里：`complete` / `partial` / `limited` / `suspect`。`suspect=true` 表示文件数为 0 但磁盘已用，这种结果不能用来做清理决策。
+**扫描可信度**写在输出的 `coverage` 字段里：`complete` / `partial` / `limited` / `suspect`，复用旧清单时还会标 `reused`。`suspect=true` 表示文件数为 0 但磁盘已用，这种结果不能用来做清理决策。
 
-**三灯分级**：
+**三灯分级**（清理性质）：
 
 | 灯 | 含义 | 网页上能做什么 |
 |---|---|---|
-| 🟢 可自动清理 | 纯缓存、临时文件、安装包残留，可再生 | 移到回收站 / 直接删除 |
+| 🟢 可自动清理 | 纯缓存、临时文件、安装包残留，可再生 | 移到回收站（`--allow-rm` + 逐路径授权后可永久删除） |
 | 🟡 需人工判断 | 含用户数据或有判断成本 | 移到回收站 / 打开目录 |
 | 🔴 谨慎清理 | 想动但不建议手删，应走正规卸载 | 打开目录 |
+
+**执行状态**（独立的第二个维度，由 `probe.py` 实测）：`likely_available` / `in_use` / `permission_blocked` / `pending_restart` / `user_keep` / `unknown`。一个绿灯项也可能因为文件被占用而暂时动不了，报告会把原因写在卡片上，而不是假装能删。
 
 报告服务启动后的实际输出（数字随扫描结果变化）：
 
 ```text
-$ python scripts/server.py "%TEMP%\storage_analysis.json"
+$ python scripts/server.py "%TEMP%\storage_analysis.json" --scan "%TEMP%\storage_scan.json"
 报告服务已启动：http://127.0.0.1:30228/
 绿灯可删 40 项 | 黄灯可移回收站/打开文件夹 15 项 | 页面上点
-永久删除：已启用（默认）。不可恢复，请逐项确认；只想要可逆模式就加 --no-allow-rm。
+权限级别：L1 移回收站（默认）。
+永久删除：关闭（默认）。需要时加 --allow-rm 启动并在网页逐路径授权。
+L3 永不删除：系统目录、用户文档/下载/桌面、应用数据库、登录态、凭据与源码仓库。
 允许的根目录：<user profile> | C:\Program Files | C:\Program Files (x86)
+用完按 Ctrl+C 停止服务（服务关掉后按钮与授权立即失效）
 ```
 
-服务绑定 `127.0.0.1`，端口随机，每次启动生成随机 token。关掉服务，网页上的按钮立即失效。
+服务绑定 `127.0.0.1`，端口随机，每次启动生成随机 token。关掉服务，网页上的按钮与全部授权立即失效；`--status` 可查上一次会话是否还活着。
 
 ## 配置
 
@@ -114,7 +129,8 @@ $ python scripts/server.py "%TEMP%\storage_analysis.json"
 | `--drives` | 全部固定盘 | 逗号分隔，如 `C,D` |
 | `--source` | `auto` | `auto` / `everything` / `wiztree` / `walk` |
 | `--wiztree-admin` | 关 | 走提权路径导出，覆盖受保护目录 |
-| `--reuse-csv` | 关 | 复用已有 CSV，跳过导出阶段 |
+| `--reuse-csv` | 关 | 复用已有 CSV，跳过导出阶段（会校验身份与年龄） |
+| `--max-csv-age` | `24` | 复用清单的最大年龄（小时），超时拒绝 |
 | `--min-dir` | `10` | 目录聚合的最小 MB 阈值 |
 | `--top` | `80` | 各组输出条目数上限 |
 | `--out` | 空 | 写 JSON 到文件；不填则输出到 stdout |
@@ -123,13 +139,38 @@ $ python scripts/server.py "%TEMP%\storage_analysis.json"
 
 | 参数 | 默认值 | 说明 |
 |---|---|---|
-| `--allow-rm` | 开 | 兼容旧命令用，行为等同默认 |
-| `--no-allow-rm` | — | 关闭永久删除，只提供移到回收站 |
+| `--allow-rm` | **关** | 开放 L2 永久删除；仍需网页逐路径输入确认短语授权 |
+| `--no-allow-rm` | — | 显式关闭永久删除（默认即关闭，保留兼容） |
+| `--read-only` | 关 | L0 只读，只保留「打开目录」 |
+| `--grant-ttl` | `600` | 永久删除授权有效期（秒） |
 | `--allow-root PATH` | 仅 `%USERPROFILE%` 与两个 `Program Files` | 额外放行的根目录，可重复 |
 | `--port` | `0` | 监听端口，0 表示随机 |
 | `--no-browser` | 关 | 启动后不自动打开浏览器 |
+| `--status` | — | 只打印上一次服务会话状态（pid / 端口 / 是否存活）后退出 |
+| `--scan` / `--env` / `--probe` | 空 | 本轮扫描 / 体检 / 探测 JSON，用于报告的时间基准与执行状态 |
+
+其他脚本：
+
+| 脚本 | 主要参数 |
+|---|---|
+| `environment.py` | `--drives`、`--candidates`、`--timeout`、`--out` |
+| `probe.py` | `--paths`、`--env`、`--max-files`、`--max-depth`、`--no-write-probe`、`--out` |
+| `inspector.py` | `types` / `big` / `apps` / `userdata` / `caches` / `tree` / `risk` / `denied` / `all`；`--csv`、`--path`、`--depth`、`--min-mb`、`--timeout`、`--out` |
+| `audit.py` | `plan` / `commit`；`--mode`、`--csv`、`--scan`、`--force`、`--out` |
+| `growth.py` | `--csv`、`--days`、`--min-mb`、`--registry`、`--audit-log`、`--out` |
+| `verify.py` | `snapshot` / `compare`；`--paths`、`--drive`、`--before`、`--out` |
+| `act.py` | `--report`、`--mode trash|open`、`--paths`、`--allow-root`、`--yes`（不提供 rm） |
 
 `--out` 建议始终使用。PowerShell 的 `>` 会写出带 BOM 的 UTF-8，后续 `json.load` 会直接报错。
+
+## 运行期行为
+
+- **服务生命周期**：启动写 `state/server.json`（pid / 端口 / session / 报告 / 参数）。Ctrl+C 或关窗口后按钮与授权立即失效；异常退出留下的记录可用 `--status` 查看，重启会分配新端口与新 token。
+- **授权不持久**：L2 的 grant 只存在进程内存，绑定报告指纹 + 精确路径 + TTL（默认 600 秒）+ 单次使用。换报告、重启服务、超时都要重新授权。
+- **旧报告与新扫描不混用**：报告指纹变了，旧页面与旧授权一律 403；要用新扫描就重新生成报告并重启服务。
+- **临时 CSV 保留**：`scan_<盘符>.csv` 在扫描后到报告交付前不能删（增量审计与复扫要用）。默认 24 小时内可被 `--reuse-csv` 复用；本轮彻底结束、用户确认不再复扫后再清理，只删自己命名的 `scan_*.csv` / `scan_*.csv.wiz`。
+- **多个报告并存**：建议一次只让一个服务实例处理一份报告，避免「旧页面点删除、删的是新报告路径」。需要对比时先停旧服务再启新的。
+- **跨终端**：Windows 用 `python` 或 `py -3`，macOS 用 `python3`；命令里的 `%TEMP%` 在 bash 下换成 `$TMPDIR` 或 `/tmp`。
 
 ## 项目结构
 
@@ -138,21 +179,31 @@ storage-analyzer/
 ├── SKILL.md              # Skill 入口：流程、规则、渐进式披露索引
 ├── scripts/
 │   ├── scan.py           # 全盘扫描，数据源降级，产出 JSON + CSV
+│   ├── environment.py    # 扫描前环境体检（只读）
+│   ├── probe.py          # 执行状态探测（占用/权限/待重启）
 │   ├── rules.py          # 规则引擎：成组命中清理候选
 │   ├── orphan.py         # 卸载残留：数据目录在、应用本体不在
 │   ├── apps.py           # 应用登记表与「未审查清单」
-│   ├── registry.py       # 跨轮档案：baseline / diff / mark / stats
-│   ├── drilldown.py      # 单目录下钻
+│   ├── registry.py       # 跨轮档案：baseline / diff / mark / stats + 大小样本
+│   ├── audit.py          # 自适应审计：light / standard / full
+│   ├── growth.py         # 增长监测与主动建议
+│   ├── inspector.py      # 深度分析：类型/大文件/应用/用户数据/缓存
+│   ├── drilldown.py      # 单目录下钻（Live / Inventory 双模式）
+│   ├── inventory.py      # CSV 解析、目录树、文件类型与应用画像
+│   ├── contracts.py      # 数据契约与互斥空间账本
+│   ├── report_model.py   # 报告归一化：双维度 + 账本 + 时间基准
 │   ├── build_report.py   # 把 analysis JSON 注入模板，生成静态报告
-│   ├── server.py         # 本地报告服务 + 删除 API
+│   ├── server.py         # 本地报告服务 + 四级权限删除 API
+│   ├── act.py            # 命令行执行入口（只提供 trash / open）
+│   ├── safety.py         # 统一安全层：路径校验、L3 保护、快照、授权
+│   ├── verify.py         # 清理前后测量与验证
 │   ├── history.py        # 报告里的「新发现 / 删后复发」标注
 │   ├── statefile.py      # 状态文件原子写与跨进程锁
 │   └── report_util.py    # 模板注入前的转义
-├── references/           # 16 篇按场景拆分的参考文档
+├── references/           # 20 篇按场景拆分的参考文档
 ├── assets/
 │   └── report_template.html
-├── tests/
-│   └── test_storage_analyzer.py
+├── tests/                # 192 项单测 + 渲染冒烟 + 基准脚本
 └── state/                # 运行时状态，已在 .gitignore 中忽略
 ```
 
@@ -162,13 +213,26 @@ storage-analyzer/
 # 语法检查（CI 里跑的那条）
 python -m py_compile scripts/*.py
 
-# 单元测试：43 项，其中 2 项真实回收站用例默认跳过
+# 单元测试：192 项通过，6 项按环境跳过（真实回收站 / 符号链接权限 / node 缺失）
 python -m unittest discover -s tests -v
+
+# 性能基准（可选，会临时生成最大 225 MB 的合成清单）
+python tests/bench.py --rows 100000,1000000,3000000 --out docs_bench.md
 ```
 
 CI 在 `.github/workflows/tests.yml`：Ubuntu + Windows 矩阵，Python 3.11，只跑上面两条命令。
 
-真实回收站用例要设 `SA_REAL_RECYCLE=1` 才会执行，跑完会在你的回收站里留下测试项。
+真实回收站用例要设 `SA_REAL_RECYCLE=1` 才会执行，跑完会在你的回收站里留下测试项；报告模板渲染冒烟需要本机有 `node`，没有就跳过。
+
+**性能实测**（合成清单，Windows 11 / Python 3.12，详见 [docs_bench.md](docs_bench.md)）：
+
+| 清单行数 | 读取 | 目录树构建 | 多维聚合 | 树峰值内存 |
+|---|---|---|---|---|
+| 100,000 | 0.04 s | 0.26 s | 0.62 s | ~0.1 MB |
+| 1,000,000 | 0.45 s | 2.68 s | 5.21 s | ~0.1 MB |
+| 3,000,000 | 1.25 s | 8.22 s | 16.01 s | ~0.1 MB |
+
+清单是流式读取的，内存不随行数线性增长。
 
 ## 常见问题
 
@@ -179,7 +243,16 @@ CI 在 `.github/workflows/tests.yml`：Ubuntu + Windows 矩阵，Python 3.11，�
 自动回退到 `os.scandir` 全盘遍历。能用，但百万文件级别要几十分钟。装了任一索引工具，单盘通常十几秒。
 
 **报告页上某些项没有「移到回收站」按钮？**
-该项没有 `trash_paths`，或者路径不在允许根目录内。跨盘路径要启动时加 `--allow-root "D:\"`。
+该项没有 `trash_paths`，或者路径不在允许根目录内（跨盘要 `--allow-root "D:\"`）。执行状态是 `in_use` / `permission_blocked` / `pending_restart` 时按钮仍在，但卡片会显示占用进程或原因；点了失败会逐项报错，不会降级为更危险的操作。
+
+**点了「永久删除」提示 403 授权失败？**
+0.4.0 起永久删除默认关闭。要么启动时没加 `--allow-rm`，要么确认短语输错、授权过期（默认 600 秒）、报告改过（指纹变了），或者服务重启过（授权是内存态）。重新在网页上授权即可，不要绕过。
+
+**上次的报告还能点删除吗？**
+不能。服务重启或报告更新后，旧页面上的按钮和授权全部失效；重新启动服务、用新地址打开即可。用 `--status` 可以看上次服务是否还活着。
+
+**`--reuse-csv` 报「清单过旧」？**
+默认只复用 24 小时内的清单（`--max-csv-age`）。确实要复用旧清单就显式放宽，但报告会标 `reused`、`complete=false`，不能再说「完整覆盖」。
 
 **用 PowerShell 生成 JSON 后读取报 `Unexpected UTF-8 BOM`？**
 `>` 会写带 BOM 的 UTF-8。改用各脚本的 `--out` 参数，它们直接写无 BOM 的 UTF-8。
@@ -187,11 +260,12 @@ CI 在 `.github/workflows/tests.yml`：Ubuntu + Windows 矩阵，Python 3.11，�
 ## 已知限制
 
 - **Linux 不支持**：`scan.py` 遇到 Linux 直接返回 `unsupported_platform`。
-- **macOS 未复验**：保留了上游实现与废纸篓删除逻辑，但本仓库没有实际验证过。
+- **macOS 未复验**：保留了上游实现与废纸篓删除逻辑，但本仓库没有实际验证过；`probe.py` 的 Restart Manager、`environment.py` 的更新/待重启检测在 macOS 上返回 `unknown` 或不适用。
 - **非管理员权限有盲区**：WizTree 普通权限读不到 `WindowsApps` 等受保护目录，此时 `coverage.limited=true`；卷影副本 `System Volume Information` 始终读不到，总量会有差额。
-- **网页删除默认只覆盖 `%USERPROFILE%` 与 `Program Files`**：动其他盘要显式 `--allow-root`。
-- **0.3.1 起没有敏感目录黑名单**：家目录根、`AppData`、`System32` 只要在报告白名单内就会被真的删掉，且没有回收站兜底。这是有意为之的设计选择，不是缺陷。
-- **不提供「一键全自动清盘」**：每一步清理都需要明确的路径清单。
+- **L3 保护会让一部分真实垃圾也删不掉**：Downloads 里的安装包、桌面临时文件、`Documents` 下的大目录，即使报告列出来也只能人工处理。这是刻意的取舍——宁可少删，不可误删。
+- **执行状态探测有采样上限**：大目录只抽样前 200 个文件、2 层深度，深处被占用的文件可能漏判；`likely_available` 只表示「现在可以试」。
+- **实际释放量需要复扫**：没有跑 `verify.py compare` 就不会有「实际释放」数字，报告显示「未验证」。
+- **不提供「一键全自动清盘」**：每一步清理都需要明确的路径清单与（L2 时）逐路径授权。
 
 ## 如何贡献
 
@@ -204,3 +278,7 @@ CI 在 `.github/workflows/tests.yml`：Ubuntu + Windows 矩阵，Python 3.11，�
 [MIT](LICENSE) © 2026 数字生命卡兹克
 
 本仓库改造自 [KKKKhazix/khazix-skills](https://github.com/KKKKhazix/khazix-skills) 的 `storage-analyzer`，仅发布并改造这一个 skill，归属与改造范围见 [NOTICE](NOTICE)。
+
+
+
+

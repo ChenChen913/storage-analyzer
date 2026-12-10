@@ -32,6 +32,7 @@ import orphan  # noqa: E402
 import registry  # noqa: E402
 import report_util  # noqa: E402
 import rules  # noqa: E402
+import safety  # noqa: E402
 import scan  # noqa: E402
 import server  # noqa: E402
 import statefile  # noqa: E402
@@ -106,7 +107,9 @@ class ReportUtilTests(unittest.TestCase):
             tpl = f.read()
         self.assertIn("'&#39;'", tpl)
         self.assertIn("DELETE.allow_rm", tpl)
-        self.assertIn("--no-allow-rm", tpl)
+        self.assertIn("--allow-rm", tpl)
+        self.assertIn("grant_endpoint", tpl, "永久删除必须走逐路径授权")
+        self.assertIn("requestGrant", tpl)
 
 
 class RulesTests(unittest.TestCase):
@@ -315,10 +318,22 @@ class ServerSecurityTests(unittest.TestCase):
         rp = os.path.realpath(other)
         self.assertEqual(server.validate_target(rp, {rp}, "trash", roots=[root]), "路径越界")
 
-    def test_home_root_allowed_when_listed(self):
-        # 0.3.1 起取消敏感目录 denylist：白名单内且不越界的路径一律放行
-        self.assertIsNone(server.validate_target(
+    def test_home_root_rejected(self):
+        # 0.4.0 起恢复高危路径保护：家目录根属于 L3，rm 与 trash 都拒绝
+        self.assertIsNotNone(server.validate_target(
             server.HOME, {server.HOME}, "trash", roots=[server.HOME]))
+        self.assertIsNotNone(server.validate_target(
+            server.HOME, {server.HOME}, "rm", roots=[server.HOME]))
+
+    def test_protected_paths_rejected_even_when_listed(self):
+        cases = [
+            (os.path.join(os.environ.get("SystemDrive", "C:") + "\\", "Windows"), "系统目录"),
+            (os.path.join(os.environ.get("SystemDrive", "C:") + "\\", "Users"), "用户目录根"),
+        ]
+        for p, kw in cases:
+            with self.subTest(path=p):
+                reason = server.validate_target(p, {p}, "trash", roots=[p])
+                self.assertIsNotNone(reason, "%s 必须被拒绝" % kw)
 
     def test_not_in_allowlist_rejected(self):
         p = os.path.join(self.tmp, "a")
@@ -432,33 +447,47 @@ class ServerHttpTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.saved = (server.DATA, server.TPL, server.RM_ALLOW, server.TRASH_ALLOW,
                       server.OPEN_ALLOW, server.ALLOW_RM, server.STATE_DIR,
-                      server.AUDIT_FILE, server.ROOTS)
+                      server.AUDIT_FILE, server.ROOTS, server.REPORT_FP,
+                      server.GRANTS, server.READ_ONLY, server.GRANT_TTL)
         server.DATA = {"green": [], "yellow": [], "red": []}
         server.TPL = '<html>__REPORT_DATA__|__DELETE_CONFIG__</html>'
         server.RM_ALLOW = set()
         server.TRASH_ALLOW = set()
         server.OPEN_ALLOW = set()
         server.ALLOW_RM = False
+        server.READ_ONLY = False
         server.STATE_DIR = self.tmp
         server.AUDIT_FILE = os.path.join(self.tmp, "audit.jsonl")
+        server.REPORT_FP = "TESTFP"
+        server.GRANT_TTL = 600.0
+        server.GRANTS = safety.GrantStore("TESTFP", ttl=600.0)
         # 测试沙箱在 %TEMP% 下（Windows 属于 HOME，Linux 不属于），统一把根设为沙箱
         server.ROOTS = [os.path.realpath(self.tmp)]
 
     def tearDown(self):
         (server.DATA, server.TPL, server.RM_ALLOW, server.TRASH_ALLOW,
          server.OPEN_ALLOW, server.ALLOW_RM, server.STATE_DIR,
-         server.AUDIT_FILE, server.ROOTS) = self.saved
+         server.AUDIT_FILE, server.ROOTS, server.REPORT_FP,
+         server.GRANTS, server.READ_ONLY, server.GRANT_TTL) = self.saved
 
-    def post(self, payload, host=None):
+    def post(self, payload, host=None, path="/action"):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         headers = {"Content-Type": "application/json"}
         if host:
             headers["Host"] = host
-        conn.request("POST", "/action", json.dumps(payload), headers)
+        conn.request("POST", path, json.dumps(payload), headers)
         resp = conn.getresponse()
         body = resp.read().decode("utf-8")
         conn.close()
         return resp.status, json.loads(body)
+
+    def grant(self, paths):
+        """走一遍真实的 /grant 授权流程，返回 grant id。"""
+        code, data = self.post({"token": server.TOKEN, "paths": list(paths),
+                                "confirm": server.CONFIRM_PHRASE}, path="/grant")
+        self.assertEqual(code, 200, data)
+        self.assertTrue(data["ok"], data)
+        return data["grant"]
 
     def get(self, path="/"):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
@@ -488,26 +517,128 @@ class ServerHttpTests(unittest.TestCase):
         self.assertEqual(code, 403)
         self.assertIn("host", data["error"])
 
-    def test_rm_can_be_disabled_with_flag(self):
+    def test_rm_off_by_default(self):
         p = self.make_file()
         server.RM_ALLOW = {os.path.realpath(p)}
         server.ALLOW_RM = False
         code, data = self.post({"token": server.TOKEN, "mode": "rm", "paths": [p]})
         self.assertEqual(code, 403)
         self.assertTrue(os.path.exists(p))
-        self.assertIn("--no-allow-rm", data["error"])
+        self.assertIn("--allow-rm", data["error"])
 
-    def test_cli_rm_default_on_with_opt_out(self):
+    def test_rm_requires_grant_even_when_enabled(self):
+        p = self.make_file()
+        server.RM_ALLOW = {os.path.realpath(p)}
+        server.ALLOW_RM = True
+        code, data = self.post({"token": server.TOKEN, "mode": "rm", "paths": [p]})
+        self.assertEqual(code, 403)
+        self.assertTrue(os.path.exists(p), "没有授权不得删除")
+        self.assertIn("授权", data["error"])
+
+    def test_grant_requires_confirm_phrase(self):
+        p = self.make_file()
+        server.RM_ALLOW = {os.path.realpath(p)}
+        server.ALLOW_RM = True
+        code, data = self.post({"token": server.TOKEN, "paths": [p], "confirm": "随便"},
+                               path="/grant")
+        self.assertEqual(code, 403)
+        self.assertIn("确认", data["error"])
+        self.assertTrue(os.path.exists(p))
+
+    def test_grant_refused_when_rm_disabled(self):
+        p = self.make_file()
+        server.RM_ALLOW = {os.path.realpath(p)}
+        server.ALLOW_RM = False
+        code, data = self.post({"token": server.TOKEN, "paths": [p],
+                                "confirm": server.CONFIRM_PHRASE}, path="/grant")
+        self.assertEqual(code, 403)
+        self.assertTrue(os.path.exists(p))
+
+    def test_grant_is_bound_to_exact_paths(self):
+        p1 = self.make_file("a.bin")
+        p2 = self.make_file("b.bin")
+        server.RM_ALLOW = {os.path.realpath(p1), os.path.realpath(p2)}
+        server.ALLOW_RM = True
+        g = self.grant([p1])
+        code, data = self.post({"token": server.TOKEN, "mode": "rm",
+                                "paths": [p2], "grant": g})
+        self.assertEqual(code, 403, "授权只覆盖确认过的路径")
+        self.assertTrue(os.path.exists(p2))
+        code, data = self.post({"token": server.TOKEN, "mode": "rm",
+                                "paths": [p1], "grant": g})
+        self.assertEqual(code, 200, data)
+        self.assertFalse(os.path.exists(p1))
+
+    def test_grant_single_use(self):
+        p = self.make_file()
+        server.RM_ALLOW = {os.path.realpath(p)}
+        server.ALLOW_RM = True
+        g = self.grant([p])
+        code, _ = self.post({"token": server.TOKEN, "mode": "rm", "paths": [p], "grant": g})
+        self.assertEqual(code, 200)
+        # 同一路径复用同一授权必须被拒（单次有效），即使文件已经不在
+        code, data = self.post({"token": server.TOKEN, "mode": "rm", "paths": [p], "grant": g})
+        self.assertEqual(code, 403)
+        self.assertIn("已被使用", data["error"])
+
+    def test_expired_grant_rejected(self):
+        p = self.make_file()
+        server.RM_ALLOW = {os.path.realpath(p)}
+        server.ALLOW_RM = True
+        clock = [1000.0]
+        server.GRANTS = safety.GrantStore("TESTFP", ttl=60, clock=lambda: clock[0])
+        g = server.GRANTS.create([p])
+        clock[0] = 2000.0
+        code, data = self.post({"token": server.TOKEN, "mode": "rm", "paths": [p], "grant": g})
+        self.assertEqual(code, 403)
+        self.assertIn("过期", data["error"])
+        self.assertTrue(os.path.exists(p))
+
+    def test_grant_invalid_after_report_change(self):
+        p = self.make_file()
+        server.RM_ALLOW = {os.path.realpath(p)}
+        server.ALLOW_RM = True
+        g = self.grant([p])
+        server.REPORT_FP = "OTHERFP"       # 换了一份报告（旧报告的授权必须作废）
+        code, data = self.post({"token": server.TOKEN, "mode": "rm", "paths": [p], "grant": g})
+        self.assertEqual(code, 403)
+        self.assertIn("报告", data["error"])
+        self.assertTrue(os.path.exists(p))
+
+    def test_grant_invalid_after_service_restart(self):
+        p = self.make_file()
+        server.RM_ALLOW = {os.path.realpath(p)}
+        server.ALLOW_RM = True
+        g = self.grant([p])
+        server.GRANTS = safety.GrantStore("TESTFP", ttl=600.0)  # 模拟重启：内存态授权全丢
+        code, data = self.post({"token": server.TOKEN, "mode": "rm", "paths": [p], "grant": g})
+        self.assertEqual(code, 403)
+        self.assertIn("失效", data["error"])
+        self.assertTrue(os.path.exists(p))
+
+    def test_read_only_mode_refuses_trash_and_rm(self):
+        p = self.make_file()
+        server.TRASH_ALLOW = {os.path.realpath(p)}
+        server.RM_ALLOW = {os.path.realpath(p)}
+        server.READ_ONLY = True
+        for mode in ("trash", "rm"):
+            code, data = self.post({"token": server.TOKEN, "mode": mode, "paths": [p]})
+            self.assertEqual(code, 403, mode)
+            self.assertTrue(os.path.exists(p))
+
+    def test_cli_rm_default_off(self):
         parser = server.build_parser()
-        self.assertTrue(parser.parse_args(["report.json"]).allow_rm)
+        self.assertFalse(parser.parse_args(["report.json"]).allow_rm)
         self.assertTrue(parser.parse_args(["report.json", "--allow-rm"]).allow_rm)
         self.assertFalse(parser.parse_args(["report.json", "--no-allow-rm"]).allow_rm)
+        self.assertTrue(parser.parse_args(["report.json", "--read-only"]).read_only)
 
     def test_rm_enabled_deletes_and_audits(self):
         p = self.make_file()
         server.RM_ALLOW = {os.path.realpath(p)}
         server.ALLOW_RM = True
-        code, data = self.post({"token": server.TOKEN, "mode": "rm", "paths": [p]})
+        g = self.grant([p])
+        code, data = self.post({"token": server.TOKEN, "mode": "rm", "paths": [p], "grant": g})
         self.assertEqual(code, 200)
         self.assertTrue(data["ok"])
         self.assertFalse(os.path.exists(p))
@@ -519,7 +650,9 @@ class ServerHttpTests(unittest.TestCase):
         missing = os.path.join(self.tmp, "already-gone.bin")
         server.RM_ALLOW = {os.path.realpath(p), os.path.realpath(missing)}
         server.ALLOW_RM = True
-        code, data = self.post({"token": server.TOKEN, "mode": "rm", "paths": [p, missing]})
+        g = self.grant([p, missing])
+        code, data = self.post({"token": server.TOKEN, "mode": "rm",
+                                "paths": [p, missing], "grant": g})
         self.assertEqual(code, 200)
         statuses = {r["path"]: r.get("status") for r in data["results"]}
         self.assertEqual(statuses[p], "deleted")
@@ -539,7 +672,9 @@ class ServerHttpTests(unittest.TestCase):
         code, data = self.post({"token": server.TOKEN, "mode": "rm", "paths": [target]})
         self.assertEqual(code, 403, "链接不能把白名单扩展成它指向的目标")
         self.assertTrue(os.path.exists(keep))
-        code, data = self.post({"token": server.TOKEN, "mode": "rm", "paths": [link]})
+        g = self.grant([link])
+        code, data = self.post({"token": server.TOKEN, "mode": "rm", "paths": [link],
+                                "grant": g})
         self.assertEqual(code, 200, data)
         self.assertFalse(os.path.lexists(link))
         self.assertTrue(os.path.exists(keep), "只删链接，不得递归目标")
@@ -551,7 +686,9 @@ class ServerHttpTests(unittest.TestCase):
         os.symlink(os.path.join(self.tmp, "does-not-exist"), link)
         server.RM_ALLOW = {server.raw_norm(link)}
         server.ALLOW_RM = True
-        code, data = self.post({"token": server.TOKEN, "mode": "rm", "paths": [link]})
+        g = self.grant([link])
+        code, data = self.post({"token": server.TOKEN, "mode": "rm", "paths": [link],
+                                "grant": g})
         self.assertEqual(code, 200, data)
         self.assertEqual(data["results"][0]["status"], "deleted")
         self.assertFalse(os.path.lexists(link))
@@ -628,8 +765,9 @@ class ServerHttpTests(unittest.TestCase):
         p2 = self.make_file("batch_b.bin")
         server.RM_ALLOW = {os.path.realpath(p1), os.path.realpath(p2)}
         server.ALLOW_RM = True
+        g = self.grant([p1, p2])
         code, data = self.post({"token": server.TOKEN, "mode": "rm",
-                                "paths": [p1, p2]})
+                                "paths": [p1, p2], "grant": g})
         self.assertEqual(code, 200, data)
         with open(server.AUDIT_FILE, encoding="utf-8") as f:
             lines = [json.loads(x) for x in f if x.strip()]
@@ -640,6 +778,19 @@ class ServerHttpTests(unittest.TestCase):
         self.assertEqual(batch[0]["failed"], 0)
         self.assertEqual(batch[0]["risk"], "high")
         self.assertEqual(batch[0]["mode"], "rm")
+
+    def test_rejected_action_is_audited_with_reason(self):
+        p = self.make_file()
+        server.ALLOW_RM = True
+        code, data = self.post({"token": server.TOKEN, "mode": "trash", "paths": [p]})
+        self.assertEqual(code, 403)
+        with open(server.AUDIT_FILE, encoding="utf-8") as f:
+            lines = [json.loads(x) for x in f if x.strip()]
+        rejected = [x for x in lines if x.get("status") == "rejected"]
+        self.assertTrue(rejected, "拒绝也必须留审计")
+        self.assertEqual(rejected[0]["error"], "路径不在白名单")
+        self.assertEqual(rejected[0]["ok"], False)
+        self.assertTrue(os.path.exists(p))
 
     @unittest.skipUnless(sys.platform.startswith("win"), "回收站仅 Windows")
     @unittest.skipUnless(os.environ.get("SA_REAL_RECYCLE") == "1",
@@ -774,6 +925,28 @@ class ScanTests(unittest.TestCase):
         self.assertFalse(coverage["complete"])
         self.assertEqual(coverage["files_scanned"], 0)
         self.assertTrue(any("不可信" in c for c in coverage["caveats"]))
+
+    def test_file_inventory_aggregates_csv_identity(self):
+        inv = scan.build_file_inventory({
+            "reused": True, "fresh": False,
+            "drives_detail": [
+                {"drive": "C:\\", "reused": False,
+                 "data_captured_at": "2026-12-10 12:00:00",
+                 "csv": {"path": "C:\\temp\\scan_C.csv", "size_bytes": 100,
+                         "mtime": "2026-12-10 11:59:00", "rows": 7}},
+                {"drive": "D:\\", "reused": True,
+                 "data_captured_at": "2026-12-09 09:00:00",
+                 "csv": {"path": "C:\\temp\\scan_D.csv", "size_bytes": 50,
+                         "mtime": "2026-12-09 08:59:00", "rows": 3}},
+                {"drive": "E:\\", "status": "failed"},
+            ]})
+        self.assertEqual(inv["rows"], 10)
+        self.assertEqual(len(inv["csv"]), 2)
+        self.assertTrue(inv["reused"])
+        self.assertFalse(inv["fresh"])
+        self.assertEqual(inv["csv"][1]["drive"], "D:\\")
+        self.assertTrue(inv["csv"][1]["reused"])
+        self.assertEqual(inv["csv"][1]["data_captured_at"], "2026-12-09 09:00:00")
 
 
 if __name__ == "__main__":

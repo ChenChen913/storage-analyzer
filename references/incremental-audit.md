@@ -1,17 +1,36 @@
-# 增量审计指南（v3，每轮必跑）
+# 增量审计指南（v3 + 0.4.0 自适应强度）
 
 > 本文件是 SKILL.md Step 1.5 的展开说明。仅 Windows 适用：四个工具依赖全盘清单 CSV（Everything / WizTree / walk 三种数据源格式一致）与 Windows 注册表/目录布局，macOS 没有 CSV 通路，直接跳过进入 Step 2。
 
-扫描完成后、人工分析开始前，依次跑四个增量工具。它们解决的是六轮实战暴露的结构性问题：跨轮失忆、成套清理失败、卸载残留无人认领、没审过的应用被 TopN 挤掉。
+扫描完成后、人工分析开始前，依次跑增量工具。它们解决的是六轮实战暴露的结构性问题：跨轮失忆、成套清理失败、卸载残留无人认领、没审过的应用被 TopN 挤掉。0.4.0 起先由 `audit.py` 决定这一轮该花多少力气。
 
 ## 目录
 
-- 四个工具与命令
+- 自适应审计档位（0.4.0）
+- 工具与命令
 - 首轮与后续轮次的顺序
 - 分析过程中的写回
 - 多盘与常见误用
 
-## 四个工具与命令
+## 自适应审计档位（0.4.0）
+
+```bash
+python scripts/audit.py plan --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv" --scan "%TEMP%\storage_scan.json" --out "%TEMP%\audit_plan.json"
+```
+
+| 档位 | 什么时候 | 查什么 | 跳过什么 |
+|---|---|---|---|
+| `light` | 距上次完整审计 ≤3 天、清单变化 ≤5%、48 小时内无清理、无新应用、新增大目录 ≤3、未定性 ≤20 | 异常增长、清理后复发、清单是否变化、档案完整性 | 全量重定性、逐应用复核 |
+| `standard` | 日常默认（不满足 light，也没触发 full） | 新目录（≥100MB）、显著增长、删后复发、未定性项、应用/规则变化 | 全量重定性 |
+| `full` | 距上次完整审计 >30 天 / 变化率 ≥40% / ≥3 个新应用 / 新增大目录 ≥50 / 大目录累计增长 ≥总量 30% / 覆盖不完整 / 档案损坏 / 用户要求 | 全部 | 无 |
+
+- 判据是**多信号**的：清单变化率、新应用数、新增目录数、大目录增长占比、`coverage` 是否完整、`registry.json` 是否损坏、扫描记录与清单文件数是否相差 >5%。
+- `--force light|standard|full` 可覆盖自动判断。
+- 计划里有 `reasons`（为什么这档）、`checks`（要做什么）、`skips`（这轮不做什么）、`must_do`（三条不可跳过：本轮清单必须重新生成、每个 ≥20MB 新目录必须定性、清理后必须复扫验证）。
+- 本轮结束必须 `python scripts/audit.py commit --mode <mode> --csv ... --scan ...`，否则下一轮会按「上次审计时间缺失」判 `full`。
+- 轻量档不等于「可以不看新东西」：`must_do` 仍然生效，只是复用旧定性。
+
+## 工具与命令
 
 ```bash
 # 1) 规则引擎：成组命中清理候选（plugins zip 组 / 多版本 bin / 崩溃转储 / 巨型日志）
@@ -33,6 +52,10 @@ python scripts/apps.py list --unreviewed --min-mb 20
 python scripts/registry.py diff --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv"
 # 输出：新目录 / 增大≥50MB / 删后复活(活水缓存) / 未定性 / 超30天无活动的未定性目录
 # 同时写 state/last_diff.json，报告用它标注「新发现 / 删后复发」
+
+# 5) 深度分析（0.4.0，可选但推荐）：单次遍历出类型画像 / 大文件 / 应用画像 / 用户数据 / 缓存
+python scripts/inspector.py all --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv" --out "%TEMP%\inspect.json"
+# 百万行约 6 秒；只读清单，不递归磁盘。tree / risk 子命令做单目录下钻与子目录风险分级
 ```
 
 ## 首轮与后续轮次的顺序
@@ -53,4 +76,14 @@ python scripts/registry.py diff --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv"
 - PowerShell 的 `>` 写出的 JSON 带 UTF-8 BOM，`json.load` 会直接报错。用 `--out` 让脚本自己写无 BOM 文件。
 - 没有跑 `diff` 就开始分析，视为流程违规。
 - 手工按文件名模式挑清理项属于流程违规——必须先用 `rules.py` 拿成组结果，agent 只做复核定性。实战教训：手工按文件名模式挑了少数压缩包，同目录同类文件整批漏网，下一轮成了“新发现”。
-- 脚本完整用法与设计说明见 `scripts/registry.py` / `rules.py` / `orphan.py` / `apps.py` 文件头注释。规则表可持续追加到 `scripts/rules.py` 的 RULES。
+- 脚本完整用法与设计说明见 `scripts/registry.py` / `rules.py` / `orphan.py` / `apps.py` / `inspector.py` / `audit.py` 文件头注释。规则表可持续追加到 `scripts/rules.py` 的 RULES。
+
+## 跨轮之后：增长与复发
+
+`registry.py baseline` 现在会顺手写大小样本（每个目录保留最近 24 条，同尺寸每天最多一条）。用户问「为什么空间一直涨」时跑：
+
+```bash
+python scripts/growth.py --csv "%TEMP%\scan_C.csv" --days 30 --min-mb 100 --out "%TEMP%\growth.json"
+```
+
+它能区分「一直在长」和「清完又长回来」，后者多半是缓存回流，重点应放在限制缓存而不是反复清。样本不足时只写 `warning`，不编速度。详见 [growth-monitoring.md](growth-monitoring.md)。

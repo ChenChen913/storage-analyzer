@@ -54,9 +54,9 @@
 
 ## 🟢 清理命令的安全写法
 
-清理有三个等价入口：报告网页按钮、`server.py` 的 `/action` 接口、agent 直接跑命令。**永久删除默认开启**（服务加 `--no-allow-rm` 才退回只移回收站）。下面的命令既可以直接执行，也可以写进 `commands` 供用户在网页上一键复制。
+清理的执行入口只有一个：网页按钮（`server.py`）或命令行 `act.py`，两者共用 `safety.py` 的校验与审计。**永久删除默认关闭**：不加 `--allow-rm` 就只有「移到回收站」；即使加了，也要在网页上逐路径输入确认短语授权。`commands` 字段里的命令是给用户自己复制执行的，不是给 Agent 执行的——Agent 不允许自己跑 `del` / `rd` / `rm` / `Remove-Item`。
 
-**Windows 🟢 清理命令优先选安全方式：**
+**Windows 🟢 清理命令优先选安全方式（写进 `commands` 供用户执行）：**
 
 - 临时文件：`del /q /f /s "%TEMP%\*"` 或直接在资源管理器删
 - 浏览器缓存：浏览器内 Ctrl+Shift+Del 清理，或给出具体缓存路径供删除
@@ -64,6 +64,8 @@
 - 安装包残留：给出具体文件路径，让用户自行到资源管理器删
 - 谨慎用 `rd /s /q`，只用在明确的缓存子目录
 - **git-bash 用户注意**：上述 `del` / `rd` 是 cmd.exe 内置命令，在 git-bash 中不可用。给用户展示命令时标注“在 cmd 或 PowerShell 中执行”，或在 git-bash 中用 `rm -rf "/c/Users/..."` 替代。
+
+**执行状态先探测**：写卡前用 `probe.py` 确认候选是否被占用、权限是否够、是否要等重启；`in_use` 的项把「请先退出 XX」写进卡片，不要把「现在删不了」写成「可自动清理」。
 
 **大小字段写干净**：`size` / `size_estimate` 用“约 14 GB”“合计约 8.6 GB”即可——“约”已表示估算，不要再加“（估算）”。
 
@@ -85,32 +87,18 @@
 
 ## 清理后复扫与前后对比
 
-清理完绿灯项后，重跑 `scan.py` 生成对比报告。扫描时间缩短是侧面印证信号（例如从数十秒降到三十秒左右）。对比两次 `disk_used` 差值即实际释放量，比手动估准。
+0.4.0 起用 `verify.py` 做真实测量，不再靠两次 `disk_used` 相减估：
 
-**前后对比脚本**——逐个 group 找出删除/缩小的目录，生成清晰的 before/after 表格：
+```bash
+# 清理前：对待清理路径做基线（只读，走 os.scandir）
+python scripts/verify.py snapshot --paths "<路径1>" "<路径2>" --drive C --out "%TEMP%\before.json"
 
-```python
-import json
-
-with open("scan_before.json") as f:
-    old = json.load(f)
-with open("scan_after.json") as f:
-    new = json.load(f)
-
-freed = float(old["system"]["disk_used"].split()[0]) - float(new["system"]["disk_used"].split()[0])
-print(f"释放: {freed:.1f} GB")
-
-for gname in old["groups"]:
-    if gname not in new["groups"]:
-        continue
-    old_items = {i["name"]: i["size_h"] for i in old["groups"][gname]}
-    new_items = {i["name"]: i["size_h"] for i in new["groups"][gname]}
-    gone = set(old_items) - set(new_items)
-    changed = {k: (old_items[k], new_items[k]) for k in old_items if k in new_items and old_items[k] != new_items[k]}
-    if gone:
-        print(f"{gname} 已删除: {gone}")
-    if changed:
-        print(f"{gname} 变化: {changed}")
+# 清理后：重新测量并对比
+python scripts/verify.py compare --before "%TEMP%\before.json" --out "%TEMP%\after.json"
 ```
 
-这个脚本直接告诉用户每一项目录的释放量，比笼统说“释放了 X GB”更有说服力。
+- `verification_status` 只有 `verified_by_rescan` / `failed`；前者才能把 `actual_released_bytes` 写进报告，后者只写「未验证」。
+- 对比内容：逐项是否真的消失、残留路径、删后复发、磁盘可用空间变化（同一次测量口径）。
+- 重跑 `scan.py` 仍然有用（侧面印证扫描耗时与总量变化），但它不是「实际释放」的唯一证据链。
+
+**报告里的 `before_after` 字段**：`items` / `failed_paths` / `remaining_paths` / `regenerated_paths` / `disk_free_delta_bytes` / `executed_at` / `rescan_at`。未验证时 `report_model.normalize_before_after()` 会移除 `actual_released_bytes`，模板显示「未验证」。

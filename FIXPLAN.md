@@ -7,6 +7,50 @@
 > **2026-11-12 更新（v0.3.0）**：下面 A1 与 3.2 两条「永久删除默认关闭」的决策**已被推翻**——现在永久删除默认开启，只有加 `--no-allow-rm` 才退回只移回收站；删除入口也不再限定为网页按钮。详见 CHANGELOG 0.3.0。以下内容保留为当时的决策快照，不再代表当前行为。
 >
 > **同日后续（v0.3.1）**：A2 与 3.3 里的「敏感目录 denylist」也已整体移除，家目录根、AppData、System32 等在允许根目录内一律可删。详见 CHANGELOG 0.3.1。
+>
+> **2026-12-10 更新（v0.4.0）**：A1、A2、3.2、3.3 的决策**再次被推翻并恢复**——永久删除默认关闭、高危路径 L3 保护重建，但实现方式换成了「四级权限 + 逐路径授权 + 统一安全层」，不再是旧版的 denylist 特判。0.3.0 / 0.3.1 的「默认开、无黑名单」只作为历史快照保留。详见 CHANGELOG 0.4.0。
+
+## 第四轮：0.4.0 综合升级（2026-12-10）
+
+### 已修复的确定问题（代码位置）
+
+- [x] 1 永久删除默认开启：`scripts/server.py` `build_parser()` 的 `--allow-rm` 改为 `default=False`；`--no-allow-rm` 保留兼容
+- [x] 2 敏感目录保护缺失：新增 `scripts/safety.py` 的 `protected_reason()` / `check_path_safety()`，`server.validate_target()` 与 `act.py` 统一调用
+- [x] 3 SKILL 铁律与实现矛盾：`SKILL.md` 铁律重写（删除唯一入口、四级权限、L3 保护、探测不等于安全）
+- [x] 4 缺 UNC / 网络盘 / 盘符根 / 用户根 / 硬链接 / 类型变更校验：`safety.check_path_safety()`、`snapshot()` / `verify_snapshot()`、`is_reparse_point()`
+- [x] 5 `--reuse-csv` 只判存在非空：`scripts/scan.py` 增加 `csv_identity()` / 年龄校验 / 盘符匹配，复用后 `coverage.complete=False`
+- [x] 6 扫描缺身份与时间：`scan.py` 增加 `scan_id` / `scan_started_at` / `scan_finished_at` / `file_inventory`
+- [x] 7 junction 漏判：`scripts/drilldown.py` 改用 `safety.is_reparse_point()`；`orphan.py` 的 `dsize` 同样跳过 reparse point
+- [x] 8 CSV→目录树算法复制 4 份：收敛到 `scripts/inventory.py`（`iter_rows` / `rows_to_direct` / `build_tree` / `parent_of` / `ancestors`）
+- [x] 9 `statefile.save_json()` 的 `os.replace` 无重试：改为 `_replace_with_retry()`
+- [x] 10 报告单维度、无时间与可信度：`scripts/report_model.py` 双维度归一化 + 互斥空间账本 + 七类时间；模板新增账本 / 时间 / 执行状态 / 前后对比
+
+### 新增能力
+
+- [x] 环境体检 `scripts/environment.py`（只读、超时、unknown 语义）
+- [x] 执行状态探测 `scripts/probe.py`（Restart Manager、采样上限、不杀进程）
+- [x] 深度分析 `scripts/inspector.py`（单次遍历出类型 / 大文件 / 应用 / 用户数据 / 缓存）
+- [x] 清理前后验证 `scripts/verify.py`（真实复测，未验证不输出实际释放）
+- [x] 自适应审计 `scripts/audit.py`（light / standard / full + `--force`）
+- [x] 增长监测 `scripts/growth.py`（增长、复发、缓存回流、五类建议）
+- [x] 跨轮样本 `scripts/registry.py`（history 上限 24，同尺寸每天一条）
+
+### 性能与测试
+
+- [x] 性能：`safety._win_long_path` 缓存、`protected_reason` 目录缓存、`inventory.parent_of` 快路径、`app_profile` 目录缓存、`inspector._Acc` 缓存；10 万行聚合 395 s → 0.62 s
+- [x] 基准：`tests/bench.py` + `docs_bench.md`（10 万 / 100 万 / 300 万行）
+- [x] 测试：192 项通过、6 项按环境跳过；新增 `test_safety.py` / `test_analysis.py` / `test_report.py` / `test_audit_growth.py` / `test_verify.py` / `render_smoke.cjs`
+
+### 本轮明确不做 / 收窄
+
+| 项目 | 理由 |
+|------|------|
+| 用技术手段禁止 Agent 执行 `del` / `rm` | 宿主的 shell 权限不在本 skill 控制范围内，只能做能力边界 + 铁律 + 审计日志；`act.py` 已彻底不提供 rm |
+| 把「文件类型」直接映射成清理性质 | 只给事实（扩展名、占比、分布），性质仍需人/规则判断，避免按后缀误删 |
+| 应用画像全覆盖 | 用路径标记 + 显式证据 + `unknown_app` 桶，不硬猜 |
+| 为统一架构重写全部旧脚本 | 只收敛重复算法，保留已验证的扫描与规则逻辑，降低回归风险 |
+| 持久化 grant | 授权只存内存，重启即失效；持久化会扩大攻击面 |
+| macOS 全链路复验 | 本机无 macOS；相关模块返回 `unknown` / 不适用，文档如实标注 |
 
 ## 第二轮：报告 02 复核后的遗留问题
 
@@ -116,3 +160,6 @@
 | `orphan.py` 扫描其他盘便携应用 | 候选泛化会显著增加误报，先保留用户目录范围并在文档标注 |
 | 彻底消除 TOCTOU 竞态 | 需要 Windows 句柄级打开后再删除，改动面大；当前已在 README 写明窗口，执行前复核对象类型 |
 | 回收站全边界自动化（占用、网络盘、超长路径） | 依赖真实环境且不可稳定复现；保留现有真实批量用例，其余以 mock 覆盖并在文档标注 |
+
+
+

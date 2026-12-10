@@ -1,0 +1,107 @@
+# 报告数据契约（0.4.0）
+
+`scripts/report_model.py` 负责把 Agent 写的 analysis JSON 归一成报告可用的结构。所有字段名以本文件与 `scripts/contracts.py` 为准；模板 `assets/report_template.html` 只消费归一化后的结构。
+
+## 两个维度，不许合并
+
+| 维度 | 取值 | 由谁决定 |
+|---|---|---|
+| 清理性质 `tier` | `green` / `yellow` / `red` | Agent 分析结论 |
+| 执行状态 `exec_status` | `likely_available` / `in_use` / `permission_blocked` / `pending_restart` / `user_keep` / `unknown` | `probe.py` 实测，缺省 `unknown` |
+
+一个 🟢 项可以是 `in_use`（现在删不了），一个 🟡 项也可以是 `likely_available`。报告分两处展示，统计也分开算。
+
+## 单项字段（归一化后）
+
+| 字段 | 说明 |
+|---|---|
+| `size_bytes` | 字节数，来自 `size_bytes` 或从 `size` / `size_estimate` 解析；解析失败为 `null`，该条不计入账本 |
+| `is_estimate` | 是否估算值 |
+| `source` | 数据来源，默认「analysis JSON（size_bytes）」或「analysis JSON（字符串估算）」 |
+| `confidence` | `high` / `medium` / `low` / `unknown` |
+| `measured_at` | 该项测量时间，缺省为空字符串（不拿报告生成时间顶替） |
+| `exec_status` | 执行状态，缺省取探测结果，再缺省 `unknown` |
+| `exec_confidence` | 执行状态可信度 |
+| `permission_status` | `ok` / `blocked` / `unknown` |
+| `blocking_processes` | 占用进程列表（名字 / PID / 路径） |
+| `needs_close_app` | 是否需要先退出应用 |
+| `needs_reboot` | 是否要重启后才释放 |
+| `exec_caveats` | 执行相关注意事项（最多 5 条） |
+| `recommended_action` | 建议动作（由性质 + 执行状态推导） |
+
+缺字段只归一成 `unknown` 并写进报告的口径提示，**不允许 Agent 口头补数字**。
+
+## 空间账本 `data.ledger`
+
+```json
+{
+  "scope": "本轮清理候选（绿+黄）",
+  "measured_at": "...",
+  "buckets": {"likely_available": 0, "in_use": 0, "permission_blocked": 0,
+               "pending_restart": 0, "user_keep": 0, "unknown": 0},
+  "candidate_total": 0,
+  "by_nature": {"green": {...}, "yellow": {...}, "red": {...}},
+  "not_recommended_total": {...},
+  "items": 0,
+  "errors": [],
+  "note": "..."
+}
+```
+
+- 六个执行状态桶**互斥**，之和等于 `candidate_total`；`SpaceLedger.check_exclusive()` 会校验，冲突写进 `errors` 与报告提示。
+- `red` 不进候选账本，单独放 `not_recommended_total`，注明「不计入候选可释放空间」。
+- `by_nature` 里的每个数字都是 `Measurement` 形状（值 / 单位 / 时间 / 来源 / 范围 / 可信度 / 是否估算）。
+- 总览进度条画的是「未执行候选」，**不是已释放空间**，按钮下方有说明文字。
+
+## 时间基准 `data.times`
+
+七类时间各记各的，缺就是空字符串：
+
+| 字段 | 来源 |
+|---|---|
+| `scan_id` / `scan_started_at` / `scan_finished_at` | `scan.py` 输出 |
+| `env_captured_at` | `environment.py` 的 `captured_at` |
+| `probe_assessed_at` | `probe.py` 的 `assessed_at` |
+| `report_generated_at` | analysis JSON 的 `generated_at`，缺省当前时间 |
+| `cleanup_executed_at` | 清理动作时间 |
+| `rescan_at` | 复扫时间 |
+
+原则：实时值（探测、体检）不冒充扫描时的历史值；旧报告与新扫描不混用。
+
+## 清理前后对比 `data.before_after`
+
+```json
+{
+  "verification_status": "verified_by_rescan | unverified | failed",
+  "actual_released_bytes": 0,
+  "actual_released_note": "未复扫验证：本轮不输出实际释放字节数",
+  "items": [], "failed_paths": [], "remaining_paths": [], "regenerated_paths": [],
+  "disk_free_delta_bytes": 0,
+  "executed_at": "...", "rescan_at": "..."
+}
+```
+
+- `verification_status != verified_by_rescan` 时，`actual_released_bytes` 会被**强制移除**，改写成 `actual_released_note`。
+- 只有 `verify.py compare` 产出的、真正重新遍历文件系统的结果才算 `verified_by_rescan`。
+- 报告上的「清理后实际释放」只读这个字段；没有就显示「未验证」。
+
+## 生成方式
+
+```bash
+# 只归一化，检查字段是否齐全
+python scripts/report_model.py "%TEMP%\storage_analysis.json" --scan "%TEMP%\storage_scan.json" --env "%TEMP%\storage_env.json" --probe "%TEMP%\probe.json" --out "%TEMP%\normalized.json"
+
+# 静态报告 / 报告服务（内部走同一个 normalize）
+python scripts/build_report.py "%TEMP%\storage_analysis.json" "%TEMP%\report.html" --scan ... --env ... --probe ...
+python scripts/server.py "%TEMP%\storage_analysis.json" --scan ... --env ... --probe ...
+```
+
+## 常见口径错误
+
+| 错误 | 后果 | 正确做法 |
+|---|---|---|
+| 「可释放」= 绿+黄总和 | 高估，黄灯本来就要人工判断 | 分开说：候选总量 / 当前可尝试执行 / 需重启后 |
+| 把估算写成实测 | 用户按实测预期，清理后落差大 | `is_estimate=true`，报告自动标注 |
+| 拿旧扫描配新报告 | 时间基准混乱 | `--scan` 用本轮 `scan.py` 输出 |
+| 未复扫就说「已释放 3.2 GB」 | 无法验证 | 说「已移入回收站 / 已删除」，释放量等复扫 |
+| 红档算进候选 | 诱导删除不该删的东西 | 红档单列，不进 `candidate_total` |

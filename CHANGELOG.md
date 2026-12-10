@@ -1,5 +1,58 @@
 # 变更记录
 
+## 0.4.0（2026-12-10）
+
+从「能扫盘、能出清理候选」升级到「环境感知 + 可信分析 + 安全执行 + 结果验证 + 跨轮学习」。这是一次**行为不兼容变更**：永久删除重新默认关闭，`act.py` 不再提供 `rm`，旧命令里的 `--allow-rm` 含义从「默认开」变成「显式开」。
+
+### 安全（重写）
+
+- 新增 `scripts/safety.py`：路径形态校验（绝对路径 / UNC / 网络盘 / 光驱 / `\\?\` / 盘符根 / 用户根 / 临时目录根）、L3 高危保护（系统目录、Program Files 系统组件、ProgramData、个人数据目录、AppData 各级根、浏览器登录态、微信/QQ 应用数据根、凭据目录、含 `.git` 祖先的仓库）、`snapshot` / `verify_snapshot` 执行前复核、`remove_link` 不递归 reparse point、`delete_path`、`report_fingerprint`、`GrantStore`。
+- 重写 `scripts/server.py`：四级权限 L0/L1/L2/L3；`--allow-rm` 默认 `False`，`--no-allow-rm` 保留兼容；新增 `--read-only`、`--grant-ttl`（默认 600 秒）、`--status`、`--scan` / `--env` / `--probe`；`POST /grant` 需输入确认短语「永久删除」；`/action` 的 `rm` 必须携带 grant；`execute_action()` 统一执行入口；`state/server.json` 记录会话；旧报告 / 旧授权一律 403。
+- 新增 `scripts/act.py`：命令行唯一执行入口，只支持 `trash` / `open`，`rm` 直接拒绝。
+- `tests/test_safety.py`：路径保护、快照、grant、CLI 拒绝 rm 等用例。
+- 修复 `statefile.save_json()` 的 `os.replace` 无重试问题（Windows 偶发 `WinError 5`），改为 `_replace_with_retry`。
+
+### 可信扫描（重写与收敛）
+
+- 新增 `scripts/inventory.py`：CSV 解析、目录树、`parent_of` / `ancestors`、文件类型画像、应用与类别画像统一到这里；`rules.py` / `registry.py` / `apps.py` / `orphan.py` / `scan.py` 不再各复制一份。
+- `scan.py` 增加 `scan_id`、`scan_started_at` / `scan_finished_at`、`file_inventory`（CSV 路径 / 字节 / mtime / 行数）；`--reuse-csv` 现在校验存在性、非空、身份与年龄（`--max-csv-age`，默认 24 小时）、盘符匹配；复用后 `coverage.complete=false` 并写 `reused` / `fresh`。
+- `drilldown.py` 重写：Live / Inventory 双模式，清单模式 `--depth` 真正生效（总量只按一级条目计算，避免父子重复计数），Windows junction 用 `reparse point` 判定（原 `is_symlink()` 漏判）。
+- 新增 `scripts/contracts.py`：`Measurement` / `ScanResult` / `EnvironmentSnapshot` / `ExecutionAssessment` / `AnalysisResult` / `ActionPlan` / `CleanupResult` 与互斥 `SpaceLedger`。
+- 新增 `scripts/environment.py`：只读环境体检，每项超时，`update_status` / `reboot_status` 用 `unknown` 表达不确定；`PendingFileRenameOperations` 只算弱证据。
+- 新增 `scripts/probe.py`：Restart Manager 探测占用、采样上限 200 文件 / 2 层、写测试可关、探测失败一律 `unknown`、只给关闭建议不杀进程。
+- 新增 `scripts/inspector.py`：单次遍历出类型 / 大文件 / 应用 / 用户数据 / 缓存 / 目录下钻 / 风险分级。
+- 跨平台分析修正：`verify.measure_path` 补 `stat.S_ISLNK` 判定（原实现只认 Windows reparse point，POSIX 上会把符号链接当目录跟随）；`inventory.user_data_dir_name()` 按路径形态识别用户数据目录，Windows 清单在 macOS/Linux 上分析也能正确归类（保护判定仍以本机文件系统为准）。
+- `SpaceLedger` 按规范化路径去重：同一路径同时出现在绿灯与黄灯只计一次，重复项写入 `errors` 并在报告里提示，避免候选总量虚增。
+- `report_model` 的空间账本 `measured_at` 改用扫描结束时间（`times.scan_finished_at`），没有扫描时间才退回报告生成时间并标注 `time_note`。
+
+### 报告与历史
+
+- 新增 `scripts/report_model.py`：归一化每项（`size_bytes` / `is_estimate` / `source` / `confidence` / `measured_at` / `exec_status` / `exec_confidence` / `permission_status` / `blocking_processes` / `needs_close_app` / `needs_reboot` / `exec_caveats` / `recommended_action`）、互斥空间账本、七类时间、未验证则移除 `actual_released_bytes`。
+- `build_report.py` 与 `server.py` 接入 `report_model`，新增 `--scan` / `--env` / `--probe`。
+- `assets/report_template.html`：新增空间账本、时间基准、执行状态徽标、清理前后对比区块；总览进度条改为「未执行候选」，并加说明「不是已释放空间」；新增「清理后实际释放」。
+- 新增 `scripts/verify.py`：`snapshot` / `compare`，真实遍历文件系统重新测量，`verification_status=verified_by_rescan|failed`。
+- 新增 `scripts/audit.py`：`light` / `standard` / `full` 三档自适应审计，多信号判据，`--force` 覆盖，`plan` / `commit` 子命令。
+- 新增 `scripts/growth.py`：增长、清理后复发、缓存回流、长期异常、应用增长与五类建议；样本不足只写 `warning`。
+- `registry.py`：`baseline` 追加大小样本（`HISTORY_KEEP=24`，同尺寸每天最多一条）。
+
+### 性能
+
+- `safety._win_long_path` 加 `lru_cache(maxsize=8192)`；`protected_reason` 支持按目录缓存 `.git` 祖先检测（删除前检查不传缓存，保持实时判断）。
+- `inventory.parent_of` 改 `rfind` 快路径；`app_profile` 按目录缓存 `app_of` / `category_of`；`app_of` / `category_of` 修「目录无尾分隔符导致标记漏判」。
+- `inspector._Acc` 按目录缓存高危判断与分类。
+- 实测（合成清单，见 `docs_bench.md`）：10 万行聚合 395 s → 0.62 s，100 万行 5.21 s，300 万行 16.01 s；目录树峰值内存约 0.1 MB。
+
+### 测试
+
+- 91 → 192 项通过，6 项按环境跳过（Windows-only / `SA_REAL_RECYCLE=1` / 缺 node / 符号链接权限）。
+- 新增 `tests/test_analysis.py`、`test_report.py`、`test_audit_growth.py`、`test_verify.py`、`tests/render_smoke.cjs`（原 `.js` 因上层 `package.json` 的 `"type": "module"` 无法 require，改 `.cjs`）、`tests/bench.py`。
+
+### 文档
+
+- 新增 `references/security-model.md`、`environment-and-probe.md`、`report-data-contract.md`、`growth-monitoring.md`。
+- 更新 `SKILL.md`（0.4.0 流程、铁律、输出契约、平台状态）、`README.md`、`README_EN.md`、`references/reporting-guide.md`、`incremental-audit.md`、`scan-workflow.md`、`facts.md`。
+- `docs_bench.md` 记录三轮基准结果。
+
 ## 0.3.1（2026-11-12）
 
 移除敏感目录黑名单。允许根目录内的路径不再有「拒绝删除」的特例，家目录根、`AppData` 各层、`System32`、`WindowsApps` 都能删。
@@ -97,3 +150,6 @@
 - README 增加 FAQ、测试隔离说明、Everything 索引覆盖限制、WizTree 普通权限覆盖说明。
 - SKILL.md 增加「输出契约与异常处理」章节，明确各脚本失败时的表现与处理方式。
 - 增量审计参考文档的命令示例统一改为 `--out`，并强调多盘 CSV 必须全传。
+
+
+

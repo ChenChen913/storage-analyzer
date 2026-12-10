@@ -161,6 +161,39 @@
   .coverage{background:var(--accent-bg);border:1px solid #bedaff;border-radius:10px;
     padding:10px 14px;font-size:13px;line-height:1.7;margin-bottom:20px}
   .coverage b{color:var(--accent)}
+
+  /* 空间账本 / 时间基准 / 执行状态 / 清理前后对比 */
+  .ledger{background:var(--card);border-radius:var(--radius);box-shadow:var(--shadow);
+    padding:20px 24px;margin-bottom:24px}
+  .ledger h3{font-size:15px;margin:0 0 6px}
+  .ledger .hint{font-size:12px;color:var(--sub);margin-bottom:14px;line-height:1.7}
+  .lgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}
+  .litem{border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:#fafbfc}
+  .litem .k{font-size:12px;color:var(--sub);display:flex;align-items:center;gap:6px}
+  .litem .v{font-size:18px;font-weight:700;font-variant-numeric:tabular-nums;margin:4px 0}
+  .litem .m{font-size:11px;color:var(--sub);line-height:1.6;word-break:break-all}
+  .litem.total{background:var(--accent-bg);border-color:#bedaff}
+  .litem.released{background:var(--green-bg);border-color:#b7eb8f}
+  .times{background:var(--card);border-radius:var(--radius);box-shadow:var(--shadow);
+    padding:16px 24px;margin-bottom:24px;font-size:13px}
+  .times .row{display:flex;gap:12px;padding:4px 0;border-bottom:1px dashed var(--line)}
+  .times .row:last-child{border-bottom:none}
+  .times .row b{width:110px;color:var(--sub);font-weight:600;flex-shrink:0}
+  .times .row span{font-variant-numeric:tabular-nums}
+  .times .none{color:var(--sub)}
+  .exec-badge{font-size:11px;font-weight:600;padding:2px 8px;border-radius:20px;white-space:nowrap}
+  .exec-badge.likely_available{color:var(--green);background:var(--green-bg)}
+  .exec-badge.in_use{color:var(--yellow);background:var(--yellow-bg)}
+  .exec-badge.permission_blocked{color:var(--red);background:var(--red-bg)}
+  .exec-badge.pending_restart{color:var(--yellow);background:var(--yellow-bg)}
+  .exec-badge.user_keep,.exec-badge.unknown{color:var(--sub);background:#f2f3f5}
+  .exec-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));
+    gap:8px 16px;margin:10px 0}
+  .exec-grid div{font-size:12px}
+  .exec-grid span{color:var(--sub)}
+  .ba{background:var(--card);border-radius:var(--radius);box-shadow:var(--shadow);padding:20px 24px}
+  .ba .warn{color:var(--red);font-size:13px;margin-top:10px;line-height:1.6}
+  .bar-note{font-size:12px;color:var(--sub);margin:-4px 0 10px;line-height:1.6}
   footer{text-align:center;color:var(--sub);font-size:12px;margin-top:40px}
 
   @media(max-width:600px){
@@ -252,9 +285,12 @@ function renderSystem(s, sm){
   const r = ts ? parseGB(ts.red) : 0;
   const other = Math.max(0, used - g - y - r);
   let bar;
+  let barNote = '';
   if(g > 0 || y > 0 || r > 0){
-    const seg=(v,cls,label)=> v>0?`<i class="${cls}" style="width:${(v/total*100).toFixed(2)}%" title="${label}：约 ${v.toFixed(1)} GB"></i>`:'';
-    bar = seg(g,'seg-green','可自动清')+seg(y,'seg-yellow','需手动')+seg(r,'seg-red','谨慎清理')+seg(other,'seg-blue','系统及其他');
+    const seg=(v,cls,label)=> v>0?`<i class="${cls}" style="width:${(v/total*100).toFixed(2)}%" title="${label}：约 ${v.toFixed(1)} GB（尚未执行）"></i>`:'';
+    bar = seg(g,'seg-green','绿灯候选')+seg(y,'seg-yellow','黄灯候选')+seg(r,'seg-red','红档不建议清理')+seg(other,'seg-blue','系统及其他');
+    barNote = `<div class="bar-note">彩色段是<b>尚未执行</b>的候选量（估算），<b>不是已释放的空间</b>；` +
+      `「当前可尝试执行」与「实际释放」见下方空间账本与清理前后对比。</div>`;
   } else {
     bar = `<i class="used" style="width:${(used/total*100).toFixed(2)}%"></i>`;
   }
@@ -263,12 +299,14 @@ function renderSystem(s, sm){
   let pills='';
   if(sm && sm.tier_stats){
     pills=`<div class="pills">
-      <span class="pill"><span class="dot green"></span>可自动清 <b>${fmtGB(g)}</b></span>
-      <span class="pill"><span class="dot yellow"></span>需手动 <b>${fmtGB(y)}</b></span>
-      <span class="pill"><span class="dot red"></span>谨慎清理 <b>${fmtGB(r)}</b></span>
+      <span class="pill"><span class="dot green"></span>绿灯候选（未执行） <b>${fmtGB(g)}</b></span>
+      <span class="pill"><span class="dot yellow"></span>黄灯候选（需人工） <b>${fmtGB(y)}</b></span>
+      <span class="pill"><span class="dot red"></span>红档不建议清理 <b>${fmtGB(r)}</b></span>
       ${otherPill}
     </div>`;
   }
+  const ba = DATA.before_after;
+  const released = ba && ba.verification_status==='verified_by_rescan' ? ba.actual_released_bytes : null;
   const allDisks = s.disks || [];
   const others = allDisks.filter(d => d.name !== s.disk_name);
   const barLabel = allDisks.length > 1
@@ -297,9 +335,11 @@ function renderSystem(s, sm){
       <div class="stat"><div class="k">已用</div><div class="v">${esc(s.disk_used)}</div></div>
       <div class="stat"><div class="k">可用</div><div class="v">${esc(s.disk_free)}</div></div>
       ${s.purgeable?`<div class="stat"><div class="k">可清除(系统)</div><div class="v">${esc(s.purgeable)}</div></div>`:''}
+      <div class="stat"><div class="k">清理后实际释放</div><div class="v">${released!=null?fmtBytes(released):'未验证'}</div></div>
     </div>
     ${barLabel}
     <div class="bar">${bar}</div>
+    ${barNote}
     ${pills}
     ${otherDisksBlock}
     <div class="sysgrid">
@@ -367,7 +407,7 @@ function greenBatchActions(items){
   if(!DELETE) return '';
   if(!items.some(it => it.trash_paths && it.trash_paths.length)) return '';
   const rmBtn = DELETE.allow_rm
-    ? `<button class="del-btn danger" onclick="doBatch(this,'rm')">全部删除</button>`
+    ? `<button class="del-btn danger" onclick="doBatch(this,'rm')">全部永久删除（需授权）</button>`
     : '';
   return `<span class="sec-actions">
     <button class="del-btn trash" onclick="doBatch(this,'trash')">全部移${TRASH_WORD}</button>
@@ -383,7 +423,31 @@ function failureLines(res, only){
   return lines.join('\n');
 }
 
-function doBatch(btn, mode){
+// 永久删除授权：逐路径绑定 + 有效期 + 单次有效，必须由用户输入确认短语
+async function requestGrant(paths){
+  const phrase = (DELETE && DELETE.confirm_phrase) || '永久删除';
+  const ttlMin = Math.max(1, Math.round(((DELETE && DELETE.grant_ttl) || 600)/60));
+  const typed = prompt(
+    `永久删除不可恢复，且不会进${TRASH_WORD}。\n` +
+    `将只授权删除以下 ${paths.length} 个路径（单次有效、${ttlMin} 分钟内有效、服务重启即失效）：\n\n` +
+    paths.join('\n') + `\n\n请输入「${phrase}」确认：`);
+  if(typed === null) return null;
+  if(typed.trim() !== phrase){ alert('输入不匹配，已取消。'); return null; }
+  try{
+    const r = await fetch(DELETE.grant_endpoint || '/grant', {method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({token:DELETE.token, paths, confirm: typed.trim()})});
+    const res = await r.json();
+    if(!res.ok){ alert('授权失败：' + (res.error || '未知错误')); return null; }
+    return res.grant;
+  }catch(e){
+    document.getElementById('offlineBanner').classList.add('show');
+    alert('无法连接本地服务，授权失败。');
+    return null;
+  }
+}
+
+async function doBatch(btn, mode){
   const secActions = btn.closest('.sec-actions');
   const sec = btn.closest('.sec');
   const status = secActions.querySelector('.del-status');
@@ -395,11 +459,16 @@ function doBatch(btn, mode){
     JSON.parse(decodeURIComponent(escape(atob(w.dataset.paths)))).forEach(p=>allPaths.push(p));
     const sz=w.closest('.item').querySelector('.item-size'); if(sz) gb+=parseGB(sz.textContent);
   });
-  const verb = mode==='rm' ? '直接删除（不可恢复）' : `移到${TRASH_WORD}（可逆，清空后释放）`;
   const sizeStr = gb>0 ? `，约 ${gb.toFixed(1)} GB` : '';
-  // 逐条列出全部路径：批量操作不能只报数量和估算大小
-  if(!confirm(`确认将这组 ${wraps.length} 项缓存全部${verb}？\n共 ${allPaths.length} 个路径${sizeStr}：\n\n${allPaths.join('\n')}`)) return;
-  postAction(secActions, allPaths, mode).then(res=>{
+  let grant = null;
+  if(mode==='rm'){
+    grant = await requestGrant(allPaths);
+    if(!grant) return;
+  } else {
+    // 逐条列出全部路径：批量操作不能只报数量和估算大小
+    if(!confirm(`确认将这组 ${wraps.length} 项缓存全部移到${TRASH_WORD}（可逆，清空后释放）？\n共 ${allPaths.length} 个路径${sizeStr}：\n\n${allPaths.join('\n')}`)) return;
+  }
+  postAction(secActions, allPaths, mode, grant).then(res=>{
     if(res.error && !res.results){
       status.textContent='✗ '+res.error; status.className='del-status sec-status err'; return;
     }
@@ -437,11 +506,11 @@ function delBlock(it){
   if(!DELETE || !it.trash_paths || !it.trash_paths.length) return '';
   const payload = btoa(unescape(encodeURIComponent(JSON.stringify(it.trash_paths))));
   const rmBtn = DELETE.allow_rm
-    ? `<button class="del-btn danger" onclick="doDelete(this,'rm')">直接删除</button>`
+    ? `<button class="del-btn danger" onclick="doDelete(this,'rm')">永久删除（需授权）</button>`
     : '';
   const note = DELETE.allow_rm
-    ? `<div class="del-note"><b>移到${TRASH_WORD}</b>：可逆，删错能从${FM}${TRASH_WORD}捞回，但要清空${TRASH_WORD}才真正释放空间。<b>直接删除</b>：立即释放、不可恢复。绿灯都是可再生缓存，删了会自动重建。</div>`
-    : `<div class="del-note"><b>移到${TRASH_WORD}</b>：可逆，删错能从${FM}${TRASH_WORD}捞回，清空${TRASH_WORD}后释放空间。本次服务以 <code>--no-allow-rm</code> 启动，只提供移${TRASH_WORD}。</div>`;
+    ? `<div class="del-note"><b>移到${TRASH_WORD}</b>：可逆，删错能从${FM}${TRASH_WORD}捞回，但要清空${TRASH_WORD}才真正释放空间。<b>永久删除</b>：立即释放、不可恢复；每次都要输入确认短语，服务端只授权你确认的那几条路径（单次有效、有时效、重启即失效）。系统目录、用户文档/下载/桌面、应用数据库、登录态与源码仓库一律拒绝，只能人工处理。</div>`
+    : `<div class="del-note"><b>移到${TRASH_WORD}</b>：可逆，删错能从${FM}${TRASH_WORD}捞回，清空${TRASH_WORD}后释放空间。本次服务未开放永久删除（默认关闭，需 <code>--allow-rm</code>）。系统目录、用户文档/下载/桌面、应用数据库、登录态与源码仓库一律拒绝，只能人工处理。</div>`;
   return `<div class="field del-actions" data-paths="${payload}">
     <div class="label">在网页上直接处理（${it.trash_paths.length} 个路径）</div>
     <div class="del-row">
@@ -453,13 +522,15 @@ function delBlock(it){
   </div>`;
 }
 
-function postAction(wrap, paths, mode){
+function postAction(wrap, paths, mode, grant){
   const status = wrap.querySelector('.del-status');
   const btns = wrap.querySelectorAll('.del-btn');
   status.textContent = '处理中…'; status.className='del-status';
   btns.forEach(b=>b.disabled=true);
+  const body = {token:DELETE.token, paths, mode};
+  if(grant) body.grant = grant;
   return fetch(DELETE.endpoint, {method:'POST', headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({token:DELETE.token, paths, mode})})
+    body:JSON.stringify(body)})
     .then(r=>r.json()).then(res=>{ btns.forEach(b=>b.disabled=false); return res; })
     .catch(e=>{
       btns.forEach(b=>b.disabled=false);
@@ -468,12 +539,18 @@ function postAction(wrap, paths, mode){
     });
 }
 
-function doDelete(btn, mode){
+async function doDelete(btn, mode){
   const wrap = btn.closest('.del-actions');
   const paths = JSON.parse(decodeURIComponent(escape(atob(wrap.dataset.paths))));
-  const verb = mode==='rm' ? '直接删除（不可恢复）' : `移到${TRASH_WORD}（${FM}可恢复）`;
-  if(!confirm(`确认${verb}以下 ${paths.length} 个路径？\n\n`+paths.join('\n'))) return;
-  postAction(wrap, paths, mode).then(res=>{
+  let grant = null;
+  if(mode==='rm'){
+    grant = await requestGrant(paths);
+    if(!grant) return;
+  } else {
+    const verb = `移到${TRASH_WORD}（${FM}可恢复）`;
+    if(!confirm(`确认${verb}以下 ${paths.length} 个路径？\n\n`+paths.join('\n'))) return;
+  }
+  postAction(wrap, paths, mode, grant).then(res=>{
     const status = wrap.querySelector('.del-status');
     if(res.error && !res.results){
       status.textContent='✗ '+res.error; status.className='del-status err'; return;
@@ -581,6 +658,7 @@ function card(tier,name,size,path,inner,it){
     <div class="item-body">
       <div class="item-path"><span>${esc(path)}</span>${pathCopyBtn(path)}</div>
       ${activityField(it)}
+      ${execBlock(it)}
       ${inner}
     </div></div>`;
 }
@@ -633,15 +711,158 @@ function renderDenied(){
   return `<div class="denied">⚠️ <b>以下目录权限不足未能读取，可能遗漏体量：</b><br>${DATA.denied.map(p=>`<code>${esc(p)}</code>`).join('<br>')}${IS_WIN?'<br><small>Windows 提示：部分系统目录需要管理员权限，属正常现象。</small>':''}</div>`;
 }
 
+// ---------------------------------------------------------------------------
+// 0.4.0：执行状态（独立维度）/ 空间账本 / 时间基准 / 清理前后对比
+// ---------------------------------------------------------------------------
+const EXEC_LABEL = {
+  likely_available:'当前可尝试执行', in_use:'存在占用风险', permission_blocked:'权限不足',
+  pending_restart:'需等待/重启', user_keep:'你要求保留', unknown:'无法确认'
+};
+
+function fmtBytes(n){
+  if(n==null || isNaN(n)) return '—';
+  const u=['B','KB','MB','GB','TB']; let v=Number(n), i=0;
+  while(v>=1024 && i<u.length-1){ v/=1024; i++; }
+  return (i===0 ? v.toFixed(0) : v.toFixed(1)) + ' ' + u[i];
+}
+
+// 每个统计值都要带出处：数值 / 单位 / 测量时间 / 来源 / 范围 / 可信度 / 是否估算
+function measLine(m){
+  if(!m) return '';
+  const bits=[];
+  if(m.measured_at) bits.push('测于 '+m.measured_at);
+  if(m.source) bits.push('来源 '+m.source);
+  if(m.scope) bits.push('范围 '+m.scope);
+  bits.push('可信度 '+(m.confidence||'unknown'));
+  bits.push(m.is_estimate ? '估算值' : '实测值');
+  if(m.note) bits.push(m.note);
+  return bits.join(' · ');
+}
+
+function renderLedger(){
+  const L = DATA.ledger;
+  if(!L || !L.buckets) return '';
+  const order=['likely_available','in_use','permission_blocked','pending_restart','user_keep','unknown'];
+  const items = order.map(k=>{
+    const m = L.buckets[k];
+    if(!m) return '';
+    return `<div class="litem"><div class="k"><span class="exec-badge ${k}">${EXEC_LABEL[k]||k}</span></div>
+      <div class="v">${fmtBytes(m.value)}</div><div class="m">${esc(measLine(m))}</div></div>`;
+  }).join('');
+  const total = L.candidate_total || {};
+  const red = L.not_recommended_total || {};
+  const nat = L.by_nature || {};
+  const ba = DATA.before_after;
+  const verified = ba && ba.verification_status==='verified_by_rescan';
+  const rel = verified ? ba.actual_released_bytes : null;
+  return `<div class="ledger">
+    <h3>空间账本（互斥分桶）</h3>
+    <div class="hint">${esc(L.note||'')}<br>
+      绿灯候选 <b>${fmtBytes((nat.green||{}).value)}</b> ·
+      黄灯候选 <b>${fmtBytes((nat.yellow||{}).value)}</b> ·
+      红档不建议清理 <b>${fmtBytes(red.value)}</b>（不计入候选可释放）。</div>
+    <div class="lgrid">
+      <div class="litem total"><div class="k">候选可释放（绿+黄）</div>
+        <div class="v">${fmtBytes(total.value)}</div>
+        <div class="m">${esc(measLine(total))}</div></div>
+      ${items}
+      <div class="litem ${rel!=null?'released':''}"><div class="k">清理后实际释放</div>
+        <div class="v">${rel!=null?fmtBytes(rel):'未验证'}</div>
+        <div class="m">${rel!=null?'已由清理后复扫验证'
+          : esc((ba&&ba.actual_released_note)||'本轮没有经过复扫验证的实际释放量')}</div></div>
+    </div>
+    ${(L.errors&&L.errors.length)?`<div class="risk">⚠️ 账本互斥校验失败：${esc(L.errors.join('；'))}</div>`:''}
+  </div>`;
+}
+
+const TIME_LABELS = [
+  ['scan_started_at','扫描开始'], ['scan_finished_at','扫描结束'],
+  ['env_captured_at','环境体检'], ['probe_assessed_at','占用探测'],
+  ['report_generated_at','报告生成'], ['cleanup_executed_at','清理执行'],
+  ['rescan_at','清理后复扫']
+];
+
+function renderTimes(){
+  const t = DATA.times;
+  if(!t) return '';
+  const rows = TIME_LABELS.map(([k,label])=>{
+    const v = t[k];
+    return `<div class="row"><b>${label}</b>${v
+      ? `<span>${esc(v)}</span>` : '<span class="none">未执行 / 无记录</span>'}</div>`;
+  }).join('');
+  return `<div class="times">
+    <div style="font-size:12px;color:var(--sub);margin-bottom:8px">
+      时间基准${t.scan_id?`（scan_id ${esc(t.scan_id)}）`:''}：${esc(t.note||'')}</div>
+    ${rows}</div>`;
+}
+
+function renderBeforeAfter(){
+  const ba = DATA.before_after;
+  if(!ba) return '';
+  const verified = ba.verification_status==='verified_by_rescan';
+  const rows = (ba.items||[]).map(it=>`<tr>
+    <td class="path">${esc(it.path)}</td>
+    <td class="size">${fmtBytes(it.before_bytes)}</td>
+    <td class="size">${fmtBytes(it.after_bytes)}</td>
+    <td class="size">${it.delta_bytes!=null?fmtBytes(it.delta_bytes):'—'}</td></tr>`).join('');
+  return `<div class="sec"><h2>清理前后对比</h2><div class="ba">
+    <div style="font-size:12px;color:var(--sub)">
+      执行时间 ${esc(ba.executed_at||'未记录')} · 复扫时间 ${esc(ba.rescan_at||'未记录')} ·
+      验证状态 ${verified?'已由复扫验证':(ba.verification_status==='failed'?'验证失败':'未验证')}</div>
+    <div class="stats" style="margin-top:12px">
+      ${ba.disk_used_before?`<div class="stat"><div class="k">清理前磁盘已用</div><div class="v">${esc(ba.disk_used_before)}</div></div>`:''}
+      ${ba.disk_used_after?`<div class="stat"><div class="k">清理后磁盘已用</div><div class="v">${esc(ba.disk_used_after)}</div></div>`:''}
+      <div class="stat"><div class="k">实际释放字节</div>
+        <div class="v">${verified?fmtBytes(ba.actual_released_bytes):'未验证'}</div></div>
+    </div>
+    ${rows?`<div class="table-scroll" style="margin-top:14px"><table>
+      <thead><tr><th>路径</th><th>清理前</th><th>清理后</th><th>差值</th></tr></thead>
+      <tbody>${rows}</tbody></table></div>`:''}
+    ${(ba.failed_paths&&ba.failed_paths.length)?`<div class="warn">执行失败的路径：${ba.failed_paths.map(esc).join('；')}</div>`:''}
+    ${(ba.remaining_paths&&ba.remaining_paths.length)?`<div class="warn">仍然存在的文件/目录：${ba.remaining_paths.map(esc).join('；')}</div>`:''}
+    ${(ba.regenerated_paths&&ba.regenerated_paths.length)?`<div class="note">系统自动回收或重新生成：${ba.regenerated_paths.map(esc).join('；')}</div>`:''}
+    ${ba.note?`<div class="note">${esc(ba.note)}</div>`:''}
+  </div></div>`;
+}
+
+function execBlock(it){
+  if(!it) return '';
+  const st = it.exec_status || 'unknown';
+  const procs = (it.blocking_processes||[]).map(p=>p.name||p.path||'?');
+  const rows = [
+    `<div><span>执行状态　</span><span class="exec-badge ${esc(st)}">${EXEC_LABEL[st]||esc(st)}</span></div>`,
+    `<div><span>占用风险　</span>${procs.length?esc(procs.join('、')):(st==='in_use'?'检测到占用':'未检测到占用')}</div>`,
+    `<div><span>权限状态　</span>${esc(it.permission_status||'unknown')}</div>`,
+    `<div><span>需关闭应用　</span>${it.needs_close_app?'是':'否'}</div>`,
+    `<div><span>需等待/重启　</span>${it.needs_reboot?'是':'否'}</div>`,
+    `<div><span>预计释放　</span>${it.size_bytes!=null?fmtBytes(it.size_bytes)+(it.is_estimate?'（估算）':''):'—'}</div>`,
+    `<div><span>测量时间　</span>${esc(it.measured_at||'未记录')}</div>`,
+    `<div><span>可信度　</span>${esc(it.confidence||'unknown')}${it.exec_confidence?`（执行状态 ${esc(it.exec_confidence)}）`:''}</div>`,
+    `<div><span>数据来源　</span>${esc(it.source||'未记录')}</div>`
+  ].join('');
+  const caveats = (it.exec_caveats||[]).map(c=>`<div class="note">· ${esc(c)}</div>`).join('');
+  const result = it.result
+    ? `<div class="field"><div class="label">实际执行结果</div><div class="note">${esc(
+        typeof it.result==='string' ? it.result : JSON.stringify(it.result))}</div></div>`
+    : '';
+  return `<div class="field"><div class="label">执行状态与可信度</div>
+    <div class="exec-grid">${rows}</div>
+    <div class="field"><div class="label">推荐操作</div><div>${esc(it.recommended_action||'')}</div></div>
+    ${caveats}${result}</div>`;
+}
+
 // mount
 const app=document.getElementById('app');
 app.innerHTML = renderSystem(DATA.system, DATA.summary)
   + renderCoverage()
+  + renderTimes()
+  + renderLedger()
   + renderTop5(DATA.top5)
   + renderPriority(DATA.summary)
   + renderGreen(DATA.green)
   + renderYellow(DATA.yellow)
   + renderRed(DATA.red)
+  + renderBeforeAfter()
   + renderDenied()
   + renderLongTerm(DATA.summary);
 

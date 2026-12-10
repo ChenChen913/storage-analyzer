@@ -16,10 +16,11 @@
 ## 本仓库的改造范围
 
 - Windows 数据源适配：Everything / WizTree / walk 三级降级，统一导出「路径,大小」CSV。
-- 增量审计四件套：`rules.py`、`orphan.py`、`apps.py`、`registry.py`。
-- Windows 回收站删除、路径白名单、操作审计与逐项结果返回（敏感目录拒绝已在 0.3.1 移除，见 CHANGELOG）。
-- 报告模板、前端交互与扫描可信度展示。
-- 扫描导出完整性校验、状态文件原子写与跨进程锁。
-- 自动化测试（`tests/`）。
+- 增量审计四件套：`rules.py`、`orphan.py`、`apps.py`、`registry.py`；0.4.0 增加自适应审计 `audit.py` 与增长监测 `growth.py`。
+- 0.4.0 安全模型重建：四级权限（L0 只读 / L1 回收站 / L2 逐路径授权永久删除 / L3 永不自动删除）、统一安全层 `safety.py`、命令行入口 `act.py`、操作审计与逐项结果返回。（0.3.0-0.3.1 曾默认开启永久删除并移除敏感目录保护，该行为已被 0.4.0 推翻，见 CHANGELOG。）
+- 可信扫描与分析：`inventory.py` 收敛 CSV / 目录树 / 画像；`environment.py` 环境体检；`probe.py` 执行状态探测；`inspector.py` 深度分析；`contracts.py` 数据契约与互斥空间账本。
+- 报告：`report_model.py` 双维度归一化、时间基准、清理前后对比；报告模板、前端交互与扫描可信度展示。
+- 扫描导出完整性校验、状态文件原子写与跨进程锁（含 Windows `os.replace` 重试）。
+- 自动化测试与基准（`tests/`、`tests/bench.py`、`docs_bench.md`）。
 
 macOS 分支保留上游实现，本仓库未复验。Linux 不支持。

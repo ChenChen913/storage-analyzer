@@ -68,6 +68,10 @@ python scripts/scan.py --drives C --source wiztree --out "%TEMP%\storage_scan.js
 python scripts/scan.py --drives C --source wiztree --wiztree-admin --out "%TEMP%\storage_scan.json"
 # 强制 walk 回退（排查用，等价 --source walk）
 python scripts/scan.py --drives C --no-everything --out "%TEMP%\storage_scan.json"
+# 复用已有 CSV（只省导出这一步）：默认只认 24 小时内的清单
+python scripts/scan.py --drives C,D --reuse-csv --out "%TEMP%\storage_scan.json"
+# 清单确实较旧但仍要复用（会标 reused、complete=false）
+python scripts/scan.py --drives C,D --reuse-csv --max-csv-age 72 --out "%TEMP%\storage_scan.json"
 ```
 
 **Windows（无索引工具 / 需 drilldown 时）：**
@@ -92,7 +96,14 @@ macOS 单盘（/），`du` 速度快，但多卷（外置盘等）同理并行�
 
 ## 覆盖保证与输出
 
-每轮分析必须确认输出里有 `coverage` 字段（`method` = everything / wiztree / walk，混用时形如 `everything+walk`；另含 `es_path` / `wiztree_path` / `drives` / `files_scanned`）。全盘清单 + 大文件 TopN 兜底是“不遗漏”的最低保障；只基于固定目标列表的分析一律视为不完整（教训见 [lessons-learned-windows.md](lessons-learned-windows.md) 4.1）。
+每轮分析必须确认输出里有 `coverage` 字段（`method` = everything / wiztree / walk，混用时形如 `everything+walk`；另含 `es_path` / `wiztree_path` / `drives` / `files_scanned` / `reused` / `fresh`），以及 `scan_id` / `scan_started_at` / `scan_finished_at` / `file_inventory`（每份 CSV 的路径、字节数、mtime、行数）。全盘清单 + 大文件 TopN 兜底是“不遗漏”的最低保障；只基于固定目标列表的分析一律视为不完整（教训见 [lessons-learned-windows.md](lessons-learned-windows.md) 4.1）。
+
+**复用清单的校验（0.4.0）**：
+
+- `--reuse-csv` 会核对 CSV 是否存在、非空、`mtime` 在 `--max-csv-age`（默认 24 小时）内、与本轮盘符匹配。
+- 复用成功也会把 `coverage.complete` 置为 `false` 并写 `reused` / `fresh` 明细；不能拿它说「完整覆盖」。
+- 复用清单的 `scan_id` 是本次生成的，但 `file_inventory` 里保留了 CSV 的真实 `mtime`，报告的时间基准会如实显示清单是什么时候采的。
+- 复用只适用于「不想重复导出」的场景；要做前后对比（清理前/后），两次都必须重新测量。
 
 `scan.py` 自动识别系统（`sys.platform`）：
 
