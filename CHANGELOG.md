@@ -21,7 +21,7 @@
 - 新增 `scripts/environment.py`：只读环境体检，每项超时，`update_status` / `reboot_status` 用 `unknown` 表达不确定；`PendingFileRenameOperations` 只算弱证据。
 - 新增 `scripts/probe.py`：Restart Manager 探测占用、采样上限 200 文件 / 2 层、写测试可关、探测失败一律 `unknown`、只给关闭建议不杀进程。
 - 新增 `scripts/inspector.py`：单次遍历出类型 / 大文件 / 应用 / 用户数据 / 缓存 / 目录下钻 / 风险分级。
-- 跨平台分析修正：`verify.measure_path` 补 `stat.S_ISLNK` 判定（原实现只认 Windows reparse point，POSIX 上会把符号链接当目录跟随）；`inventory.user_data_dir_name()` 按路径形态识别用户数据目录，Windows 清单在 macOS/Linux 上分析也能正确归类（保护判定仍以本机文件系统为准）。
+- 跨平台分析修正：`verify.measure_path` 补 `stat.S_ISLNK` 判定（原实现只认 Windows reparse point，POSIX 上会把符号链接当目录跟随）；`inventory.user_data_dir_name()` 按路径形态识别用户数据目录，Windows 清单在 macOS/Linux 上分析也能正确归类（保护判定仍以本机文件系统为准）；`inspector risk` 对「本机不存在的清单路径」不再用本机 `.git` 祖先判高危（`protected_reason(check_repo=False)`），避免分析别机清单时结果随运行目录漂移。
 - `SpaceLedger` 按规范化路径去重：同一路径同时出现在绿灯与黄灯只计一次，重复项写入 `errors` 并在报告里提示，避免候选总量虚增。
 - `report_model` 的空间账本 `measured_at` 改用扫描结束时间（`times.scan_finished_at`），没有扫描时间才退回报告生成时间并标注 `time_note`。
 

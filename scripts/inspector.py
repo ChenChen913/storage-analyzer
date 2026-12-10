@@ -409,7 +409,13 @@ def cmd_risk(csvs, budget, path, depth=2, limit=50, live=False):
     kids = _descendants(tree, idx, base, depth, limit=limit)
     out = []
     for child, sz in kids:
-        reason = safety.protected_reason(child)
+        # 分析别的机器导出的清单时，路径在本机不存在，不能用本机的 .git 祖先判；
+        # 词法上仍能识别用户数据目录。
+        reason = safety.protected_reason(child, check_repo=os.path.exists(child))
+        if not reason:
+            uda = inventory.user_data_dir_name(child)
+            if uda:
+                reason = "用户个人数据目录（%s），按路径形态判定，只能人工处理" % uda
         cat, evidence, conf = inventory.category_of(child)
         base_name = inventory.base_of(child).lower()
         if reason:

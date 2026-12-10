@@ -205,12 +205,13 @@ POSIX_USER_DIRS = {"documents", "downloads", "desktop", "pictures", "movies",
                    "music", "public", "sites"}
 
 
-def _common_tail(p, parts, low, repo_cache=None):
+def _common_tail(p, parts, low, repo_cache=None, check_repo=True):
     """与平台无关的尾部判断：凭据/源码段、登录态文件、浏览器用户数据、.git 祖先。
 
     repo_cache：批量分类时传入的 dict，用来缓存「某目录是否在源码仓库内」。
     高危判断本身有 12 次 isdir 系统调用，百万级清单逐文件调用会把性能拖垮；
-    传 None（删除前的安全检查）时**不缓存**，每次都按当前文件系统状态判。"""
+    传 None（删除前的安全检查）时**不缓存**，每次都按当前文件系统状态判。
+    check_repo=False：只做纯词法判断，用于分析「来自另一台机器、本机不存在」的清单路径。"""
     for seg in low:
         if seg in BLOCKED_SEGMENTS:
             return "受保护目录段（%s）：凭据、源码仓库或应用核心数据" % seg
@@ -221,6 +222,8 @@ def _common_tail(p, parts, low, repo_cache=None):
         for seg in low:
             if seg in BROWSER_ONLY_SEGMENTS:
                 return "浏览器用户数据不允许删除（%s）" % seg
+    if not check_repo:
+        return None
     cur = os.path.dirname(p)
     for _ in range(12):
         if not cur or cur == os.path.dirname(cur):
@@ -242,7 +245,7 @@ def _common_tail(p, parts, low, repo_cache=None):
     return None
 
 
-def _protected_posix(p, parts, low):
+def _protected_posix(p, parts, low, check_repo=True):
     if not parts:
         return "根目录不允许删除"
     if low[0] in POSIX_SYSTEM_ROOTS:
@@ -264,10 +267,10 @@ def _protected_posix(p, parts, low):
                 return "Library 根目录不允许删除"
             if low_rel[0] in POSIX_USER_DIRS:
                 return "用户个人数据目录不允许自动删除（%s），请人工处理" % rel[0]
-    return _common_tail(p, parts, low)
+    return _common_tail(p, parts, low, check_repo=check_repo)
 
 
-def protected_reason(path, repo_cache=None):
+def protected_reason(path, repo_cache=None, check_repo=True):
     """返回拒绝原因；None 表示不在高危保护范围内。
 
     判断依据是「实际路径 + 所属应用 + 规则风险」，目录名只是其中一项：
@@ -281,7 +284,7 @@ def protected_reason(path, repo_cache=None):
     low = _lower_parts(parts)
 
     if not IS_WIN:
-        return _protected_posix(p, parts, low)
+        return _protected_posix(p, parts, low, check_repo=check_repo)
 
     # 1) 盘符根 / UNC 根
     if not parts:
@@ -338,7 +341,7 @@ def protected_reason(path, repo_cache=None):
         return "应用数据根目录不允许删除（%s\\%s）" % (parts[-2], parts[-1])
 
     # 7) 与平台无关的尾部判断
-    tail = _common_tail(p, parts, low, repo_cache)
+    tail = _common_tail(p, parts, low, repo_cache, check_repo=check_repo)
     if tail:
         return tail
 
