@@ -165,7 +165,8 @@ def build_coverage(scan, times=None):
     times = times or {}
     cov = (scan or {}).get("coverage") or {}
     note = ("扫描覆盖与候选账本分开：未读取区域是未知，不是 0，也不计入候选可释放；"
-            "permission_blocked 只表示候选路径本身权限不足。")
+            "permission_blocked 只表示候选路径本身权限不足。完整覆盖只表示目录可读，"
+            "不代表 CSV 逻辑字节等于磁盘已用；WinSxS 等硬链接可能重复计入。")
     if not cov:
         return {
             "status": "unknown", "complete": False, "partial": None, "limited": None,

@@ -58,6 +58,7 @@
 - 六个执行状态桶**互斥**，之和等于 `candidate_total`；`SpaceLedger.check_exclusive()` 会校验，冲突写进 `errors` 与报告提示。
 - `red` 不进候选账本，单独放 `not_recommended_total`，注明「不计入候选可释放空间」。
 - `coverage` 是**扫描覆盖**，不是候选桶。`status != complete` 时，未读取区域只能写「未知」，不能写 0，也不计入候选可释放。`permission_blocked` 只表示候选路径本身权限不足，不能拿来解释整盘盲区。
+- `complete=true` 只表示目录可读、没有拒绝目录，**不表示 CSV 逻辑字节等于磁盘已用**；WinSxS 等硬链接会让清单总量偏高，不能把 `disk_used − CSV 总量` 当精确盲区字节。
 - `wiztree_admin` 为 `null` 表示旧扫描或非 WizTree 数据源；为 `false` 表示普通权限，覆盖可能受限。
 - `by_nature` 里的每个数字都是 `Measurement` 形状（值 / 单位 / 时间 / 来源 / 范围 / 可信度 / 是否估算）。
 - 总览进度条画的是「未执行候选」，**不是已释放空间**，按钮下方有说明文字。

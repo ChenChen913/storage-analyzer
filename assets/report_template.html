@@ -770,8 +770,8 @@ function renderLedger(){
   if(cov.wiztree_admin===true) covBits.push('WizTree 管理员/MFT 模式');
   if(cov.wiztree_admin===false) covBits.push('WizTree 普通权限');
   covBits.push(cov.complete
-    ? '未读取区域：无（本轮完整覆盖）'
-    : '未读取区域：<span class="warn">未知（不是 0）</span>');
+    ? '权限盲区：无（目录可读）'
+    : '权限盲区：<span class="warn">未知（不是 0）</span>');
   const covCaveats = (cov.caveats||[]).length
     ? `<br>覆盖提示：${esc((cov.caveats||[]).join('；'))}` : '';
   const covHtml = cov.status ? `<div class="covnote">${covBits.join(' · ')}${covCaveats}
