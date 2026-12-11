@@ -755,6 +755,7 @@ function renderLedger(){
   const ba = DATA.before_after;
   const verified = ba && ba.verification_status==='verified_by_rescan';
   const rel = verified ? ba.actual_released_bytes : null;
+  const relAlloc = verified ? ba.actual_released_allocated_bytes : null;
   return `<div class="ledger">
     <h3>空间账本（互斥分桶）</h3>
     <div class="hint">${esc(L.note||'')}<br>
@@ -768,7 +769,8 @@ function renderLedger(){
       ${items}
       <div class="litem ${rel!=null?'released':''}"><div class="k">清理后实际释放</div>
         <div class="v">${rel!=null?fmtBytes(rel):'未验证'}</div>
-        <div class="m">${rel!=null?'已由清理后复扫验证'
+        <div class="m">${rel!=null?('已由清理后复扫验证'+
+          (relAlloc!=null&&relAlloc!==rel?'；按磁盘占用约 '+fmtBytes(relAlloc):''))
           : esc((ba&&ba.actual_released_note)||'本轮没有经过复扫验证的实际释放量')}</div></div>
     </div>
     ${(L.errors&&L.errors.length)?`<div class="risk">⚠️ 账本互斥校验失败：${esc(L.errors.join('；'))}</div>`:''}

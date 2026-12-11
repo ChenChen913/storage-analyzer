@@ -22,6 +22,7 @@ import os
 import secrets
 import stat
 import sys
+import threading
 import time
 
 IS_WIN = sys.platform.startswith("win")
@@ -559,25 +560,27 @@ class GrantStore:
         self.ttl = float(ttl)
         self._clock = clock
         self._grants = {}
+        self._lock = threading.RLock()
 
     def create(self, paths):
         norm = {raw_norm(p) for p in paths}
         gid = secrets.token_urlsafe(16)
         now = self._clock()
-        self._grants[gid] = {"paths": norm, "created_at": now,
-                             "expires_at": now + self.ttl, "used": set()}
-        self.purge_expired()
+        with self._lock:
+            self._grants[gid] = {"paths": norm, "created_at": now,
+                                 "expires_at": now + self.ttl, "used": set()}
+            self.purge_expired()
         return gid
 
     def info(self, gid):
-        g = self._grants.get(gid)
-        if not g:
-            return None
-        return {"expires_at": g["expires_at"], "paths": sorted(g["paths"]),
-                "used": sorted(g["used"])}
+        with self._lock:
+            g = self._grants.get(gid)
+            if not g:
+                return None
+            return {"expires_at": g["expires_at"], "paths": sorted(g["paths"]),
+                    "used": sorted(g["used"])}
 
-    def check(self, gid, path, report_fp=None):
-        """返回拒绝原因或 None。"""
+    def _check_locked(self, gid, path, report_fp=None):
         g = self._grants.get(gid)
         if not g:
             return "授权不存在或已失效（服务重启后旧授权作废）"
@@ -592,12 +595,31 @@ class GrantStore:
             return "授权已被使用（单次有效）"
         return None
 
+    def check(self, gid, path, report_fp=None):
+        """返回拒绝原因或 None。只读，不占用授权。"""
+        with self._lock:
+            return self._check_locked(gid, path, report_fp)
+
+    def claim(self, gid, path, report_fp=None):
+        """原子地「检查并占用」：并发请求里只有一个能拿到 None。
+
+        检查与标记必须在同一把锁里完成；先 check 再 consume 会让两个线程
+        同时通过，等于把单次授权变成可重放。"""
+        with self._lock:
+            err = self._check_locked(gid, path, report_fp)
+            if err:
+                return err
+            self._grants[gid]["used"].add(raw_norm(path))
+            return None
+
     def consume(self, gid, path):
-        g = self._grants.get(gid)
-        if g:
-            g["used"].add(raw_norm(path))
+        with self._lock:
+            g = self._grants.get(gid)
+            if g:
+                g["used"].add(raw_norm(path))
 
     def purge_expired(self):
-        now = self._clock()
-        for gid in [k for k, v in self._grants.items() if now > v["expires_at"]]:
-            self._grants.pop(gid, None)
+        with self._lock:
+            now = self._clock()
+            for gid in [k for k, v in self._grants.items() if now > v["expires_at"]]:
+                self._grants.pop(gid, None)

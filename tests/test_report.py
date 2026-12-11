@@ -79,6 +79,16 @@ class ReportModelTests(unittest.TestCase):
         self.assertIn(it["exec_status"], contracts.EXEC_STATUS)
         self.assertNotIn(it["exec_status"], contracts.NATURE)
 
+    def test_json_for_script_neutralizes_injection(self):
+        """文件名里的 </script> 不能提前闭合脚本；U+2028 不能当换行。"""
+        raw = {"path": "</script><script>alert(1)</script>",
+               "name": "a\u2028b\u2029c"}
+        s = json_for_script(raw)
+        self.assertNotIn("</script>", s)
+        self.assertIn("<\\/script>", s)
+        self.assertNotIn("\u2028", s)
+        self.assertNotIn("\u2029", s)
+
     def test_ledger_buckets_are_exclusive_and_exclude_red(self):
         data, _ = report_model.normalize(sample_analysis())
         led = data["ledger"]
@@ -105,6 +115,33 @@ class ReportModelTests(unittest.TestCase):
         # 黄灯那条与绿灯同路径，被跳过；只剩绿灯一项
         self.assertEqual(led["items"], 1)
         self.assertLess(led["candidate_total"]["value"], (12.3 + 30 + 5) * 2 ** 30)
+
+    def test_overlapping_parent_and_child_counted_once(self):
+        """父目录与子目录同时入账时只能算一次，否则候选总量虚增。"""
+        led = contracts.SpaceLedger(scope="测试")
+        self.assertTrue(led.add(contracts.SpaceItem(
+            "C:\\cache", "green", "likely_available", 100)))
+        self.assertFalse(led.add(contracts.SpaceItem(
+            "C:\\cache\\sub", "green", "likely_available", 40)))
+        self.assertEqual(led.totals()["candidate_total"]["value"], 100)
+        self.assertTrue(any("父子重叠" in e for e in led.errors))
+
+    def test_child_before_parent_is_also_deduped(self):
+        led = contracts.SpaceLedger(scope="测试")
+        self.assertTrue(led.add(contracts.SpaceItem(
+            "C:\\cache\\sub", "green", "likely_available", 40)))
+        self.assertFalse(led.add(contracts.SpaceItem(
+            "C:\\cache", "green", "likely_available", 100)))
+        self.assertEqual(led.totals()["candidate_total"]["value"], 40)
+
+    def test_sibling_prefix_is_not_overlap(self):
+        """C:\\a 与 C:\\ab 是兄弟，不是父子，不能误判。"""
+        led = contracts.SpaceLedger(scope="测试")
+        self.assertTrue(led.add(contracts.SpaceItem(
+            "C:\\a", "green", "likely_available", 10)))
+        self.assertTrue(led.add(contracts.SpaceItem(
+            "C:\\ab", "green", "likely_available", 20)))
+        self.assertEqual(led.totals()["candidate_total"]["value"], 30)
 
     def test_ledger_uses_scan_finish_time_when_available(self):
         scan = {"scan_id": "s-9", "scan_finished_at": "2026-12-10 11:58:00"}

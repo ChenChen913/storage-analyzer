@@ -226,6 +226,19 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(a["availability_status"], "likely_available")
         self.assertTrue(any("不代表一定能删除" in c for c in a["caveats"]))
 
+    def test_allocation_flags_detects_hardlink(self):
+        d = self._dir_with_files("links", n=1)
+        src = os.path.join(d, "f0.bin")
+        dst = os.path.join(d, "f0-link.bin")
+        try:
+            os.link(src, dst)
+        except (OSError, NotImplementedError, AttributeError):
+            self.skipTest("本机不支持硬链接")
+        hard, compressed, sparse = probe.allocation_flags([src, dst])
+        self.assertGreaterEqual(hard, 2)
+        self.assertGreaterEqual(compressed, 0)
+        self.assertGreaterEqual(sparse, 0)
+
     @unittest.skipUnless(IS_WIN, "Restart Manager 仅 Windows")
     def test_in_use_when_handle_is_open(self):
         d = self._dir_with_files("locked")

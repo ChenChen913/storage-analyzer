@@ -246,9 +246,13 @@ def normalize_before_after(data, warnings):
             warnings.append("清理前后对比未经复扫验证，已移除 actual_released_bytes，"
                             "避免把估算当成实测释放量")
         out.pop("actual_released_bytes", None)
+        out.pop("actual_released_allocated_bytes", None)
         out["actual_released_note"] = "未复扫验证：本轮不输出实际释放字节数"
     else:
         out["actual_released_bytes"] = int(out.get("actual_released_bytes") or 0)
+        if out.get("actual_released_allocated_bytes") is not None:
+            out["actual_released_allocated_bytes"] = int(
+                out["actual_released_allocated_bytes"])
     for key in ("failed_paths", "remaining_paths", "regenerated_paths"):
         out[key] = list(out.get(key) or [])
     out["items"] = list(out.get("items") or [])

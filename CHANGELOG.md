@@ -9,6 +9,8 @@
 - 新增 `scripts/safety.py`：路径形态校验（绝对路径 / UNC / 网络盘 / 光驱 / `\\?\` / 盘符根 / 用户根 / 临时目录根）、L3 高危保护（系统目录、Program Files 系统组件、ProgramData、个人数据目录、AppData 各级根、浏览器登录态、微信/QQ 应用数据根、凭据目录、含 `.git` 祖先的仓库）、`snapshot` / `verify_snapshot` 执行前复核、`remove_link` 不递归 reparse point、`delete_path`、`report_fingerprint`、`GrantStore`。
 - 重写 `scripts/server.py`：四级权限 L0/L1/L2/L3；`--allow-rm` 默认 `False`，`--no-allow-rm` 保留兼容；新增 `--read-only`、`--grant-ttl`（默认 600 秒）、`--status`、`--scan` / `--env` / `--probe`；`POST /grant` 需输入确认短语「永久删除」；`/action` 的 `rm` 必须携带 grant；`execute_action()` 统一执行入口；`state/server.json` 记录会话；旧报告 / 旧授权一律 403。
 - 新增 `scripts/act.py`：命令行唯一执行入口，只支持 `trash` / `open`，`rm` 直接拒绝。
+- `GrantStore` 改为线程安全：`create` / `check` / `consume` / `purge_expired` 加锁，新增原子 `claim()`（检查与占用同一把锁）。`server.execute_action()` 改用 `claim()`，并发请求下同一 grant、同一路径只有一个能通过，单次授权不可重放；补两线程竞争测试。
+- 报告注入防御：`report_util.json_for_script()` 转义 `</`（防文件名里的 `</script>` 提前闭合脚本）与 U+2028/U+2029；补注入测试。新增 Host 头测试（`Host` 非 `127.0.0.1` / `localhost` 一律 403，防 DNS rebinding）。
 - `tests/test_safety.py`：路径保护、快照、grant、CLI 拒绝 rm 等用例。
 - 修复 `statefile.save_json()` 的 `os.replace` 无重试问题（Windows 偶发 `WinError 5`），改为 `_replace_with_retry`。
 
@@ -23,7 +25,9 @@
 - 新增 `scripts/inspector.py`：单次遍历出类型 / 大文件 / 应用 / 用户数据 / 缓存 / 目录下钻 / 风险分级。
 - 跨平台分析修正：`verify.measure_path` 补 `stat.S_ISLNK` 判定（原实现只认 Windows reparse point，POSIX 上会把符号链接当目录跟随）；`inventory.user_data_dir_name()` 按路径形态识别用户数据目录，Windows 清单在 macOS/Linux 上分析也能正确归类（保护判定仍以本机文件系统为准）；`inspector risk` 对「本机不存在的清单路径」不再用本机 `.git` 祖先判高危（`protected_reason(check_repo=False)`），避免分析别机清单时结果随运行目录漂移。
 - macOS 实机路径修正：`/var/folders` 临时目录豁免「系统目录」拦截（原来 `/var`、`/private` 一刀切，导致 macOS 上所有临时路径被拒）；允许根与链接位置改用 realpath 比较（`/var` → `/private/var`）；白名单仍按报告词法路径匹配；`.github/workflows/tests.yml` 增加 `macos-latest`，三平台 192 项测试全绿。
-- `SpaceLedger` 按规范化路径去重：同一路径同时出现在绿灯与黄灯只计一次，重复项写入 `errors` 并在报告里提示，避免候选总量虚增。
+- `SpaceLedger` 按规范化路径去重：同一路径同时出现在绿灯与黄灯只计一次，重复项写入 `errors` 并在报告里提示，避免候选总量虚增；父子目录重叠也只计一次（父路径已计入时子路径跳过，反之亦然；`C:\a` 与 `C:\ab` 这类同前缀兄弟不误判）。
+- `probe.assess()` 采样后统计硬链接（`st_nlink > 1`）、压缩（0x800）、稀疏（0x200）文件，并在 caveat 中提示「逻辑大小可能大于实际可释放空间」。
+- `verify` 区分逻辑大小与磁盘占用：`measure_path()` 新增 `allocated_bytes`（POSIX 用 `st_blocks × 512`；Windows 对压缩/稀疏文件用 `GetCompressedFileSizeW`），`snapshot()` 记录 `total_allocated_bytes`，`compare()` 输出 `actual_released_allocated_bytes`。报告「清理后实际释放」在两者不同时追加「按磁盘占用约 X」。新增超过 260 字符长路径测量用例。
 - `report_model` 的空间账本 `measured_at` 改用扫描结束时间（`times.scan_finished_at`），没有扫描时间才退回报告生成时间并标注 `time_note`。
 
 ### 报告与历史
@@ -45,7 +49,8 @@
 
 ### 测试
 
-- 91 → 192 项通过，6 项按环境跳过（Windows-only / `SA_REAL_RECYCLE=1` / 缺 node / 符号链接权限）。
+- 91 → 201 项通过，6 项按环境跳过（Windows-only / `SA_REAL_RECYCLE=1` / 缺 node / 符号链接权限）。
+- 真实回收站用例 `test_real_recycle_bin_mixed_batch` 在本机 Windows 11 实跑通过（普通文件、中文+空格、空目录、非空目录、只读文件批量入回收站），默认仍跳过以免污染用户回收站。
 - 新增 `tests/test_analysis.py`、`test_report.py`、`test_audit_growth.py`、`test_verify.py`、`tests/render_smoke.cjs`（原 `.js` 因上层 `package.json` 的 `"type": "module"` 无法 require，改 `.cjs`）、`tests/bench.py`。
 
 ### 文档

@@ -9,7 +9,7 @@
 
 给 AI Agent 用的全盘存储分析 Skill：环境体检 → 扫描 → 三灯分级 → 执行状态探测 → 网页内安全处置 → 复扫验证。
 
-当前版本 0.4.0 ｜ 192 项测试（Windows 本机 6 项按环境跳过） ｜ 零第三方依赖 ｜ [性能基准](docs_bench.md)
+当前版本 0.4.0 ｜ 201 项测试（Windows 本机 6 项按环境跳过） ｜ 零第三方依赖 ｜ [性能基准](docs_bench.md)
 
 ## 目录
 
@@ -41,7 +41,7 @@
 前置要求：
 
 - Python 3，仅用标准库，无需 `pip install`
-- Windows 为主；macOS 核心脚本与 192 项测试已在 GitHub macOS runner 通过（Finder 授权等人工交互未验）；Linux 不支持扫描
+- Windows 为主；macOS 核心脚本与 201 项测试已在 GitHub macOS runner 通过（Finder 授权等人工交互未验）；Linux 不支持扫描
 - 可选：Everything 的 `es.exe` 或 WizTree 的 `WizTree64.exe`，装了扫描会快很多
 
 仓库不含安装脚本。把整个目录放进宿主 Agent 的 skills 路径即可，本机实测位置是 `~/.agents/skills/storage-analyzer`。
@@ -166,7 +166,7 @@ L3 永不删除：系统目录、用户文档/下载/桌面、应用数据库、
 ## 运行期行为
 
 - **服务生命周期**：启动写 `state/server.json`（pid / 端口 / session / 报告 / 参数）。Ctrl+C 或关窗口后按钮与授权立即失效；异常退出留下的记录可用 `--status` 查看，重启会分配新端口与新 token。
-- **授权不持久**：L2 的 grant 只存在进程内存，绑定报告指纹 + 精确路径 + TTL（默认 600 秒）+ 单次使用。换报告、重启服务、超时都要重新授权。
+- **授权不持久**：L2 的 grant 只存在进程内存，绑定报告指纹 + 精确路径 + TTL（默认 600 秒）+ 单次使用。换报告、重启服务、超时都要重新授权。检查与占用在同一把锁内完成（`claim()`），并发请求下同一路径只有一个能通过。
 - **旧报告与新扫描不混用**：报告指纹变了，旧页面与旧授权一律 403；要用新扫描就重新生成报告并重启服务。
 - **临时 CSV 保留**：`scan_<盘符>.csv` 在扫描后到报告交付前不能删（增量审计与复扫要用）。默认 24 小时内可被 `--reuse-csv` 复用；本轮彻底结束、用户确认不再复扫后再清理，只删自己命名的 `scan_*.csv` / `scan_*.csv.wiz`。
 - **多个报告并存**：建议一次只让一个服务实例处理一份报告，避免「旧页面点删除、删的是新报告路径」。需要对比时先停旧服务再启新的。
@@ -203,7 +203,7 @@ storage-analyzer/
 ├── references/           # 20 篇按场景拆分的参考文档
 ├── assets/
 │   └── report_template.html
-├── tests/                # 192 项单测 + 渲染冒烟 + 基准脚本
+├── tests/                # 201 项单测 + 渲染冒烟 + 基准脚本
 └── state/                # 运行时状态，已在 .gitignore 中忽略
 ```
 
@@ -213,7 +213,7 @@ storage-analyzer/
 # 语法检查（CI 里跑的那条）
 python -m py_compile scripts/*.py
 
-# 单元测试：192 项通过，6 项按环境跳过（真实回收站 / 符号链接权限 / node 缺失）
+# 单元测试：201 项通过，6 项按环境跳过（真实回收站 / 符号链接权限 / node 缺失）
 python -m unittest discover -s tests -v
 
 # 性能基准（可选，会临时生成最大 225 MB 的合成清单）
@@ -260,11 +260,11 @@ CI 在 `.github/workflows/tests.yml`：Ubuntu + Windows + macOS 矩阵，Python 
 ## 已知限制
 
 - **Linux 不支持**：`scan.py` 遇到 Linux 直接返回 `unsupported_platform`。
-- **macOS 仅 CI 验证**：核心脚本与 192 项测试已在 GitHub macOS runner 通过（17 项按环境跳过），但 Finder 自动化授权、真实废纸篓交互、`scan.py` 的 macOS 扫描分支没有人工操作验证；`probe.py` 的 Restart Manager、`environment.py` 的更新/待重启检测在 macOS 上仍返回 `unknown` 或不适用。
+- **macOS 仅 CI 验证**：核心脚本与 201 项测试已在 GitHub macOS runner 通过（按环境跳过），但 Finder 自动化授权、真实废纸篓交互、`scan.py` 的 macOS 扫描分支没有人工操作验证；`probe.py` 的 Restart Manager、`environment.py` 的更新/待重启检测在 macOS 上仍返回 `unknown` 或不适用。
 - **非管理员权限有盲区**：WizTree 普通权限读不到 `WindowsApps` 等受保护目录，此时 `coverage.limited=true`；卷影副本 `System Volume Information` 始终读不到，总量会有差额。
 - **L3 保护会让一部分真实垃圾也删不掉**：Downloads 里的安装包、桌面临时文件、`Documents` 下的大目录，即使报告列出来也只能人工处理。这是刻意的取舍——宁可少删，不可误删。
 - **执行状态探测有采样上限**：大目录只抽样前 200 个文件、2 层深度，深处被占用的文件可能漏判；`likely_available` 只表示「现在可以试」。
-- **实际释放量需要复扫**：没有跑 `verify.py compare` 就不会有「实际释放」数字，报告显示「未验证」。
+- **实际释放量需要复扫**：没有跑 `verify.py compare` 就不会有「实际释放」数字，报告显示「未验证」。逻辑大小与磁盘占用分开记录；硬链接、压缩、稀疏文件会让「删掉文件」不等于「释放同样多的盘」，报告在两者不同时追加「按磁盘占用约 X」。
 - **不提供「一键全自动清盘」**：每一步清理都需要明确的路径清单与（L2 时）逐路径授权。
 
 ## 如何贡献

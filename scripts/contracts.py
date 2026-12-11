@@ -15,6 +15,7 @@ KB、在报告里是 GB 字符串、在 server.py 里是估算值。这里给出
   不许合并成一个枚举。
 """
 from dataclasses import dataclass, field, asdict
+import bisect
 
 # 维度 A：清理性质
 NATURE = ("green", "yellow", "red")
@@ -202,10 +203,29 @@ class SpaceLedger:
         self.source = source
         self.errors = []
         self._paths = set()
+        self._sorted = []
 
     @staticmethod
     def _key(path):
         return str(path or "").replace("/", "\\").rstrip("\\").lower()
+
+    @staticmethod
+    def _parent_key(key):
+        i = key.rfind("\\")
+        return key[:i] if i > 0 else ""
+
+    def _overlaps(self, key):
+        """与已计入项是否存在父子重叠（同路径已由 _paths 处理）。"""
+        p = self._parent_key(key)
+        while p:
+            if p in self._paths:
+                return p
+            p = self._parent_key(p)
+        # 已计入项若是本路径的子孙，也会重复计数；排序后按前缀区间查一次。
+        i = bisect.bisect_left(self._sorted, key + "\\")
+        if i < len(self._sorted) and self._sorted[i].startswith(key + "\\"):
+            return self._sorted[i]
+        return ""
 
     def add(self, item):
         if item.exec_status not in self.BUCKETS:
@@ -221,7 +241,15 @@ class SpaceLedger:
             self.errors.append("%s：路径重复出现，已跳过重复项" % item.path)
             return False
         if key:
+            other = self._overlaps(key)
+            if other:
+                # 父子目录同时入账也会重复计数；保留先入账的一项，另一项跳过。
+                # 「少算」只会让报告更保守，不会把别人的文件算成可释放。
+                self.errors.append("%s：与已计入路径 %s 存在父子重叠，已跳过以免重复计数"
+                                   % (item.path, other))
+                return False
             self._paths.add(key)
+            bisect.insort(self._sorted, key)
         self.items.append(item)
         return True
 

@@ -20,7 +20,7 @@
    - 报告服务：`python scripts/server.py "%TEMP%\storage_analysis.json"`
 
 5. **测试命令**：`python -m unittest discover -s tests -v`
-   - 验证输出：`Ran 192 tests in ~20s` / `OK (skipped=6)`（2026-12-10，Python 3.12.10 / Windows 11；Linux 云主机复跑同为 192 通过、按环境跳过 17 项）
+   - 验证输出：`Ran 201 tests in ~20s` / `OK (skipped=6)`（2026-12-11，Python 3.12.10 / Windows 11）；真实回收站用例 `test_real_recycle_bin_mixed_batch` 以 `SA_REAL_RECYCLE=1` 实跑通过；Linux 云主机与 GitHub 三平台 CI 复跑通过
    - 跳过项：Windows-only、真实回收站（`SA_REAL_RECYCLE=1`）、缺 node、符号链接权限
 
 6. **构建命令**：无（纯 Python 脚本，无构建步骤；CI 只跑 `python -m py_compile scripts/*.py`）。
@@ -81,7 +81,7 @@
 
 14. **验证过的边界事实**（可用于「已知限制」）：
     - Linux 不支持：`scan.py` 返回 `unsupported_platform`（SKILL.md「平台状态」）
-    - macOS：核心脚本与 192 项测试已在 GitHub `macos-latest` runner 通过（17 项按环境跳过）；Finder 自动化授权、真实废纸篓、`scan.py` 的 macOS 扫描分支未人工验证；`probe.py` 的 Restart Manager、`environment.py` 的更新/待重启检测在 macOS 返回 `unknown` 或不适用
+    - macOS：核心脚本与 201 项测试已在 GitHub `macos-latest` runner 通过（按环境跳过）；Finder 自动化授权、真实废纸篓、`scan.py` 的 macOS 扫描分支未人工验证；`probe.py` 的 Restart Manager、`environment.py` 的更新/待重启检测在 macOS 返回 `unknown` 或不适用
     - 非管理员权限下 WizTree 漏 WindowsApps 等受保护目录（`coverage.limited=true`）
     - 默认允许根为 `%USERPROFILE%` 与两个 `Program Files`，跨盘需 `--allow-root`
     - 0.4.0 起永久删除默认关闭（`server.build_parser()` 的 `--allow-rm` `default=False`），高危路径由 `safety.protected_reason()` 拒绝（`grep -n 'protected_reason' scripts/safety.py`）

@@ -39,7 +39,7 @@
 
 - [x] 性能：`safety._win_long_path` 缓存、`protected_reason` 目录缓存、`inventory.parent_of` 快路径、`app_profile` 目录缓存、`inspector._Acc` 缓存；10 万行聚合 395 s → 0.62 s
 - [x] 基准：`tests/bench.py` + `docs_bench.md`（10 万 / 100 万 / 300 万行）
-- [x] 测试：192 项通过、6 项按环境跳过；新增 `test_safety.py` / `test_analysis.py` / `test_report.py` / `test_audit_growth.py` / `test_verify.py` / `render_smoke.cjs`
+- [x] 测试：201 项通过、6 项按环境跳过；新增 `test_safety.py` / `test_analysis.py` / `test_report.py` / `test_audit_growth.py` / `test_verify.py` / `render_smoke.cjs`
 
 ### 本轮明确不做 / 收窄
 
@@ -50,7 +50,7 @@
 | 应用画像全覆盖 | 用路径标记 + 显式证据 + `unknown_app` 桶，不硬猜 |
 | 为统一架构重写全部旧脚本 | 只收敛重复算法，保留已验证的扫描与规则逻辑，降低回归风险 |
 | 持久化 grant | 授权只存内存，重启即失效；持久化会扩大攻击面 |
-| macOS 全链路复验 | 已加 `macos-latest` CI 矩阵，192 项测试通过；Finder 自动化授权、真实废纸篓与 macOS 扫描分支仍未人工验证，文档如实标注 |
+| macOS 全链路复验 | 已加 `macos-latest` CI 矩阵，201 项测试通过；Finder 自动化授权、真实废纸篓与 macOS 扫描分支仍未人工验证，文档如实标注 |
 
 ## 第二轮：报告 02 复核后的遗留问题
 

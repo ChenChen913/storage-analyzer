@@ -34,7 +34,36 @@ if HERE not in sys.path:
 import safety  # noqa: E402
 
 FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+FILE_ATTRIBUTE_SPARSE_FILE = 0x200
+FILE_ATTRIBUTE_COMPRESSED = 0x800
 MAX_ERRORS = 20
+
+
+def _allocated_bytes(path, st):
+    """磁盘实际占用（近似）。逻辑大小会把稀疏/压缩文件算大，这里单独给一份。
+
+    POSIX 用 st_blocks；Windows 只对压缩/稀疏文件调 GetCompressedFileSizeW，
+    普通文件直接按 st_size（未计簇对齐，宁可标成近似也不逐文件调 API 拖慢复扫）。
+    """
+    try:
+        if os.name == "nt":
+            attrs = getattr(st, "st_file_attributes", 0)
+            if attrs & (FILE_ATTRIBUTE_COMPRESSED | FILE_ATTRIBUTE_SPARSE_FILE):
+                import ctypes
+                hi = ctypes.c_ulong(0)
+                fn = ctypes.windll.kernel32.GetCompressedFileSizeW
+                fn.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_ulong)]
+                fn.restype = ctypes.c_ulong
+                low = fn(str(path), ctypes.byref(hi))
+                if low != 0xFFFFFFFF:
+                    return (int(hi.value) << 32) + int(low)
+            return int(st.st_size)
+        blocks = getattr(st, "st_blocks", None)
+        if blocks is not None:
+            return int(blocks) * 512
+    except Exception:
+        pass
+    return int(st.st_size)
 
 
 def _now():
@@ -50,10 +79,10 @@ def _is_link(st):
 
 
 def measure_path(path, errors=None):
-    """-> {exists, bytes, files, links, error}。不跟随链接，不抛异常。"""
+    """-> {exists, bytes, allocated_bytes, files, links, error}。不跟随链接，不抛异常。"""
     errors = errors if errors is not None else []
     info = {"path": path, "exists": os.path.lexists(path), "bytes": 0,
-            "files": 0, "links": 0, "error": ""}
+            "allocated_bytes": 0, "files": 0, "links": 0, "error": ""}
     if not info["exists"]:
         info["error"] = "路径不存在"
         return info
@@ -68,6 +97,7 @@ def measure_path(path, errors=None):
         return info
     if not os.path.isdir(path):
         info["bytes"] = st.st_size
+        info["allocated_bytes"] = _allocated_bytes(path, st)
         info["files"] = 1
         return info
 
@@ -90,6 +120,7 @@ def measure_path(path, errors=None):
                         stack.append(e.path)
                     else:
                         info["bytes"] += est.st_size
+                        info["allocated_bytes"] += _allocated_bytes(e.path, est)
                         info["files"] += 1
         except OSError as e:
             if len(errors) < MAX_ERRORS:
@@ -116,6 +147,7 @@ def snapshot(paths, drive=""):
         "disk": disk_usage(drive) if drive else {},
         "items": items,
         "total_bytes": sum(i["bytes"] for i in items),
+        "total_allocated_bytes": sum(i.get("allocated_bytes", 0) for i in items),
         "errors": errors,
         "note": "清理前测量：目录大小按文件系统实测（不跟随链接）；"
                 "磁盘可用空间用于交叉核对",
@@ -132,6 +164,8 @@ def compare(before, paths=None):
     errors = []
     rows, failed, remaining, regenerated = [], [], [], []
     released = 0
+    alloc_released = 0
+    has_alloc = any("allocated_bytes" in i for i in before.get("items") or [])
     ok_all = True
     for p in targets:
         b = b_items.get(p) or {"bytes": 0, "exists": True}
@@ -151,8 +185,14 @@ def compare(before, paths=None):
             released += delta
         elif delta < 0:
             regenerated.append(p)
+        alloc_delta = int(b.get("allocated_bytes") or 0) - int(a.get("allocated_bytes") or 0)
+        if has_alloc and alloc_delta > 0:
+            alloc_released += alloc_delta
         rows.append({"path": p, "before_bytes": int(b.get("bytes") or 0),
                      "after_bytes": a["bytes"], "delta_bytes": delta,
+                     "before_allocated_bytes": int(b.get("allocated_bytes") or 0),
+                     "after_allocated_bytes": int(a.get("allocated_bytes") or 0),
+                     "allocated_delta_bytes": alloc_delta,
                      "existed_before": bool(b.get("exists", True)),
                      "exists_after": a["exists"]})
 
@@ -169,6 +209,7 @@ def compare(before, paths=None):
         "rescan_at": _now(),
         "measured_before_at": before.get("taken_at", ""),
         "actual_released_bytes": released,
+        "actual_released_allocated_bytes": alloc_released if has_alloc else None,
         "dir_delta_bytes": released,
         "disk_free_delta_bytes": free_gain,
         "disk_used_before": _fmt(disk_before.get("used_bytes")),
@@ -179,8 +220,10 @@ def compare(before, paths=None):
         "regenerated_paths": regenerated,
         "measure_errors": errors,
         "note": "actual_released_bytes 是同一批路径清理前后的大小差（文件系统实测），"
-                "不含系统自动回收；disk_free_delta_bytes 是磁盘可用空间的变化，"
-                "会受其它进程同时写入影响，仅作交叉核对",
+                "不含系统自动回收；actual_released_allocated_bytes 是按磁盘占用的差值"
+                "（POSIX 取 st_blocks，Windows 对压缩/稀疏文件取 GetCompressedFileSize），"
+                "硬链接或稀疏文件较多时它更接近真实释放；disk_free_delta_bytes 是磁盘"
+                "可用空间的变化，会受其它进程同时写入影响，仅作交叉核对",
     }
     if not ok_all:
         payload["note"] += "；存在测量失败，验证状态记为 failed"

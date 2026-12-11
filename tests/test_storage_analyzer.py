@@ -707,6 +707,16 @@ class ServerHttpTests(unittest.TestCase):
         self.assertIn("token", data["error"])
         self.assertTrue(os.path.exists(p))
 
+    def test_foreign_host_header_rejected(self):
+        """DNS rebinding：Host 不是 127.0.0.1/localhost 时直接拒绝。"""
+        p = self.make_file()
+        server.TRASH_ALLOW = {server.raw_norm(p)}
+        code, data = self.post({"token": server.TOKEN, "mode": "trash", "paths": [p]},
+                               host="evil.example.com")
+        self.assertEqual(code, 403)
+        self.assertIn("host", data["error"])
+        self.assertTrue(os.path.exists(p))
+
     def test_unknown_mode_rejected(self):
         p = self.make_file()
         code, data = self.post({"token": server.TOKEN, "mode": "delete", "paths": [p]})

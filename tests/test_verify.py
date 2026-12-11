@@ -82,6 +82,34 @@ class VerifyTests(unittest.TestCase):
         after = verify.compare(before)
         self.assertTrue(after["disk_used_before"])
 
+    def test_allocated_bytes_reported_separately(self):
+        """逻辑大小与磁盘占用分开：硬链接/稀疏文件多时，实际释放看 allocated。"""
+        a = self._make("a", [("f.bin", 4096)])
+        before = verify.snapshot([a])
+        self.assertIn("allocated_bytes", before["items"][0])
+        self.assertIn("total_allocated_bytes", before)
+        after = verify.compare(before)
+        self.assertIn("actual_released_allocated_bytes", after)
+        self.assertIn("allocated_delta_bytes", after["items"][0])
+
+    def test_long_path_over_260(self):
+        """超过 MAX_PATH(260) 的路径也能测量；系统未启用长路径则跳过。"""
+        if not IS_WIN:
+            self.skipTest("Windows 长路径")
+        deep = self.tmp
+        try:
+            while len(deep) < 280:
+                deep = os.path.join(deep, "d" * 20)
+                os.makedirs(deep)
+            with open(os.path.join(deep, "x.bin"), "wb") as f:
+                f.write(b"x" * 123)
+        except OSError as e:
+            self.skipTest("系统未启用 LongPathsEnabled：%s" % e)
+        m = verify.measure_path(deep)
+        self.assertEqual(m["files"], 1)
+        self.assertEqual(m["bytes"], 123)
+        shutil.rmtree(deep, ignore_errors=True)
+
     def test_link_not_followed(self):
         target = self._make("target", [("big.bin", 5000)])
         link = os.path.join(self.tmp, "link")

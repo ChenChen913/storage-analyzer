@@ -374,7 +374,8 @@ def execute_action(mode, paths, grant=None):
                    "error": err})
             return 403, {"ok": False, "error": "%s：%s" % (err, p)}
         if mode == "rm":
-            gerr = (GRANTS.check(grant, raw, REPORT_FP) if GRANTS is not None
+            # claim = 检查 + 占用（同一把锁），并发下同一授权只有一个请求能通过
+            gerr = (GRANTS.claim(grant, raw, REPORT_FP) if GRANTS is not None
                     else "授权存储不可用")
             if gerr:
                 audit({"mode": mode, "path": p, "ok": False, "status": "rejected",
@@ -386,8 +387,6 @@ def execute_action(mode, paths, grant=None):
     for p, raw, rp, snap in prepared:
         target = raw if is_reparse_point(raw) else rp
         if mode in ("rm", "trash") and not os.path.lexists(raw):
-            if mode == "rm" and GRANTS is not None:
-                GRANTS.consume(grant, raw)
             results.append({"path": p, "ok": True, "status": "missing"})
             audit({"mode": mode, "path": p, "ok": True, "status": "missing",
                    "grant": grant if mode == "rm" else None})
@@ -404,8 +403,6 @@ def execute_action(mode, paths, grant=None):
             else:
                 if snap is None or not safety.verify_snapshot(raw, snap):
                     raise OSError("路径在执行前发生变化（类型或身份改变），已拒绝执行")
-                if GRANTS is not None:
-                    GRANTS.consume(grant, raw)
                 acc = safety.delete_path(target)
                 if not acc["ok"]:
                     raise OSError(acc["error"] or "删除失败")

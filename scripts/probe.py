@@ -182,6 +182,28 @@ def _permission_state(path):
     return "blocked", "os.access 判定不可写（近似判断，实际以执行结果为准）"
 
 
+def allocation_flags(files):
+    """采样文件的硬链接 / 压缩 / 稀疏标记 -> (hardlinks, compressed, sparse)。
+
+    只看采样，不扫全目录；结论是提示而不是承诺。Windows 上没有 st_blocks，
+    这里只给标记，不猜「实际占用」。
+    """
+    hard = compressed = sparse = 0
+    for p in files:
+        try:
+            st = os.stat(p, follow_symlinks=False)
+        except OSError:
+            continue
+        if getattr(st, "st_nlink", 1) > 1:
+            hard += 1
+        attrs = getattr(st, "st_file_attributes", 0)
+        if attrs & 0x800:       # FILE_ATTRIBUTE_COMPRESSED
+            compressed += 1
+        if attrs & 0x200:       # FILE_ATTRIBUTE_SPARSE_FILE
+            sparse += 1
+    return hard, compressed, sparse
+
+
 def assess(path, nature="green", env=None, max_files=MAX_FILES,
            max_depth=MAX_DEPTH, do_write_probe=True):
     """对单个候选目录给出执行状态评估（ExecutionAssessment 的 dict）。"""
@@ -206,6 +228,14 @@ def assess(path, nature="green", env=None, max_files=MAX_FILES,
     files, truncated = sample_files(path, max_files=max_files, max_depth=max_depth)
     if truncated:
         caveats.append("采样达到上限 %d 个文件，未覆盖整个目录" % max_files)
+
+    hard, compressed, sparse = allocation_flags(files)
+    if hard:
+        caveats.append("采样中 %d 个文件存在硬链接：删除本路径后磁盘空间可能不会释放"
+                       "（其他链接仍指向同一数据）" % hard)
+    if compressed or sparse:
+        caveats.append("采样中 %d 个压缩文件、%d 个稀疏文件：逻辑大小可能大于实际占用，"
+                       "实际释放以复扫的磁盘可用空间为准" % (compressed, sparse))
 
     procs, rm_err = rm_processes(files) if files else ([], "")
     if rm_err:

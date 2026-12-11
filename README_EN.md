@@ -9,7 +9,7 @@
 
 A disk-wide storage analysis Skill for AI agents: environment check → scan → three-tier grading → execution-state probing → safe cleanup in the browser → post-cleanup verification.
 
-Version 0.4.0 ｜ 192 tests (6 skipped on Windows) ｜ zero third-party dependencies ｜ [benchmarks](docs_bench.md)
+Version 0.4.0 ｜ 201 tests (6 skipped on Windows) ｜ zero third-party dependencies ｜ [benchmarks](docs_bench.md)
 
 ## Table of contents
 
@@ -42,7 +42,7 @@ The author's direct motivation: a cleanup tool that an agent can drive directly 
 Requirements:
 
 - Python 3, standard library only, no `pip install`
-- Windows first; macOS core scripts and all 192 tests pass on the GitHub macOS runner (Finder authorization and other interactive steps are not manually verified); Linux scanning is unsupported
+- Windows first; macOS core scripts and all 201 tests pass on the GitHub macOS runner (Finder authorization and other interactive steps are not manually verified); Linux scanning is unsupported
 - Optional: Everything's `es.exe` or WizTree's `WizTree64.exe` — scans are much faster with either
 
 The repository ships no installer. Put the whole directory into your agent's skills path; on the machine this was developed on it lives at `~/.agents/skills/storage-analyzer`.
@@ -116,7 +116,7 @@ The server binds `127.0.0.1` on a random port with a fresh token per session. St
 ## Runtime behavior
 
 - **Service lifecycle**: startup writes `state/server.json` (pid / port / session / report / flags). Ctrl+C or closing the window invalidates buttons and grants. If the process died, `--status` still shows the last session; a restart gets a new port and token.
-- **Grants are not persisted**: L2 grants live in process memory and are bound to the report fingerprint + exact path + TTL (default 600 s) + single use. A new report, a restart, or a timeout all require granting again.
+- **Grants are not persisted**: L2 grants live in process memory and are bound to the report fingerprint + exact path + TTL (default 600 s) + single use. A new report, a restart, or a timeout all require granting again. Check-and-consume is one atomic `claim()` under a lock, so concurrent requests for the same path admit only one.
 - **Old reports never apply to a new scan**: once the report fingerprint changes, old pages and old grants get 403.
 - **Intermediate CSVs**: `scan_<drive>.csv` must stay until the report is delivered (incremental audit and re-scan need it). They stay reusable for `--reuse-csv` for 24 hours by default; delete them only after the user confirms no re-scan, and only the `scan_*.csv` / `scan_*.csv.wiz` files this tool created.
 - **Multiple reports**: run one server instance per report. Otherwise an old page can act on paths from a new report.
@@ -204,7 +204,7 @@ storage-analyzer/
 ├── references/           # 20 reference documents, split by scenario
 ├── assets/
 │   └── report_template.html
-├── tests/                # 192 unit tests + render smoke + benchmark script
+├── tests/                # 201 unit tests + render smoke + benchmark script
 └── state/                # Runtime state, ignored by .gitignore
 ```
 
@@ -214,7 +214,7 @@ storage-analyzer/
 # Syntax check (the one CI runs)
 python -m py_compile scripts/*.py
 
-# Unit tests: 192 pass, 6 skipped by environment (real Recycle Bin / symlink privileges / missing node)
+# Unit tests: 201 pass, 6 skipped by environment (real Recycle Bin / symlink privileges / missing node)
 python -m unittest discover -s tests -v
 
 # Benchmarks (optional; creates a synthetic inventory of up to 225 MB)
@@ -261,7 +261,7 @@ Only inventories younger than 24 hours are reused by default (`--max-csv-age`). 
 ## Known limitations
 
 - **Linux is unsupported**: `scan.py` returns `unsupported_platform` there.
-- **macOS is CI-verified only**: core scripts and all 192 tests pass on the GitHub macOS runner (17 skipped by environment), but Finder automation authorization, the real Trash, and the macOS branch of `scan.py` have not been manually exercised. Restart Manager probing and update/reboot detection still return `unknown` or are inapplicable there.
+- **macOS is CI-verified only**: core scripts and all 201 tests pass on the GitHub macOS runner (skipped by environment), but Finder automation authorization, the real Trash, and the macOS branch of `scan.py` have not been manually exercised. Restart Manager probing and update/reboot detection still return `unknown` or are inapplicable there.
 - **Blind spots without admin rights**: a normal-privilege WizTree export cannot read `WindowsApps` and similar protected directories, and then `coverage.limited=true`. Volume Shadow Copy storage (`System Volume Information`) is never readable, so totals show a gap.
 - **L3 protection also blocks some real junk**: installers in Downloads, temp files on the Desktop, large folders under `Documents` can only be handled by hand. This is a deliberate trade-off — fewer deletions, fewer mistakes.
 - **Probing has sampling limits**: large directories are sampled (200 files, depth 2), so a lock deep inside may be missed. `likely_available` only means "you can try now".

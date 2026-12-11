@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -446,6 +447,26 @@ class UnifiedEntryTests(unittest.TestCase):
         self.assertFalse(payload["ok"], "类型变化必须被拒绝")
         self.assertIn("变化", payload["results"][0]["error"])
         self.assertTrue(os.path.exists(p), "被替换的对象不得删除")
+
+    def test_grant_claim_is_atomic_under_concurrency(self):
+        """同一 grant 同一路径被两个线程同时 claim，只能有一个成功。"""
+        gs = safety.GrantStore("FP", ttl=60.0)
+        p = os.path.join(self.tmp, "race.bin")
+        open(p, "wb").close()
+        gid = gs.create([p])
+        barrier = threading.Barrier(2)
+        out = []
+
+        def worker():
+            barrier.wait()
+            out.append(gs.claim(gid, p, "FP"))
+
+        ts = [threading.Thread(target=worker) for _ in range(2)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(5)
+        self.assertEqual(sorted(x is None for x in out), [False, True])
 
     def test_act_cli_refuses_permanent_delete(self):
         report = os.path.join(self.tmp, "analysis.json")
