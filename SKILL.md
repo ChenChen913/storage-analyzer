@@ -51,6 +51,7 @@ description: >
 - **回收站失败不降级。** 移回收站失败时文件保持原样并逐项报错，绝不自动改用永久删除；删除前会复核对象身份，执行前被替换或正在写入的对象直接拒绝。
 - **探测不等于安全（0.4.0）。** `probe.py` 给出的 `likely_available` 只表示「现在可以尝试执行」，**不是**「保证能删」。没检测到占用不代表一定能删；探测失败一律 `unknown`，不得当成安全状态；不结束任何用户进程（只给「请先退出哪个应用」的建议）。
 - **两个维度不许合并（0.4.0）。** 清理性质（green / yellow / red）与执行状态（likely_available / in_use / permission_blocked / pending_restart / user_keep / unknown）是两回事。报告必须分开写，空间统计必须按执行状态互斥分桶，红档不计入「候选可释放」。
+- **扫描覆盖 ≠ 候选账本（0.4.1）。** `permission_blocked` 只表示候选路径本身权限不足，**不表示整盘读取盲区**；未读取区域是 `unknown`（未知），绝不能填 0，也不能计入候选可释放。报告必须单独展示 `ledger.coverage`：完整覆盖、覆盖受限、盲区未知、数据源与已读文件数。没有管理员权限时不得宣称「全盘完整覆盖」，也不得把 disk_used 与 CSV 总量的差额当成精确盲区字节数。
 - **统计必须能追溯（0.4.0）。** 每个空间数字都要说清：数值、单位、测量时间、数据来源、统计范围、可信度、是否估算。禁止把旧扫描数据混进本轮结果还标成同一轮；禁止把推测写成实测。
 - **实际释放必须复扫验证（0.4.0）。** 清理后用 `verify.py` 重新测量；未通过复扫验证就不许在报告或对话里说「实际释放 X GB」，只能写「未验证」。
 - **每次扫描都是新一轮（0.4.0）。** `--reuse-csv` 只省导出这一步：复用清单会校验身份（大小/mtime）与年龄（默认 24 小时，`--max-csv-age` 调整），且 `coverage.complete` 强制为 `false`、标 `reused`。禁止用旧 CSV 冒充新扫描，禁止把复用的清单当成「本轮完整覆盖」。
@@ -300,13 +301,13 @@ python scripts/growth.py --csv "%TEMP%\scan_C.csv" --days 30 --min-mb 100 --out 
 - 全部脚本是 **Python 3 标准库**，零第三方依赖（不用 pip install）。
 - **Windows**：默认没装 Python，需先安装 Python 3；命令用 `python` 或 `py -3`（不是 `python3`）。**macOS**：自带 `python3`、`du`、`diskutil`、`osascript`，开箱即用。
 - 本 skill 是 **agent 驱动**：扫描出数据后由 agent 做分级分析，不是双击即用的独立 App。
-- 自测：`python -m unittest discover -s tests -v`（0.4.0：201 项通过；Windows 本机跳过 6 项，Linux/macOS runner 按环境跳过）。真实回收站用例默认跳过（避免污染用户回收站），只有设置 `SA_REAL_RECYCLE=1` 才执行；报告模板冒烟测试需要本机有 `node`，没有就跳过。
+- 自测：`python -m unittest discover -s tests -v`（0.4.1：204 项通过；Windows 本机跳过 6 项，Linux/macOS runner 按环境跳过）。真实回收站用例默认跳过（避免污染用户回收站），只有设置 `SA_REAL_RECYCLE=1` 才执行；报告模板冒烟测试需要本机有 `node`，没有就跳过。
 - 性能实测（合成清单，`python tests/bench.py --rows 100000,1000000,3000000 --out docs_bench.md`）：10 万行聚合 0.62 s、100 万行 5.21 s、300 万行 16.0 s；树构建 0.26 / 2.68 / 8.22 s；目录树峰值内存约 0.1 MB（清单是流式读取，不整体驻留）。
 
 ## 平台状态
 
 - **Windows**：本仓库维护者实测（Windows 11 + Python 3.11/3.12 + PowerShell 7）。`scan.py` 已实测 Everything、WizTree、walk 三种数据源与增量审计；`server.py` 报告渲染正常，回收站删除已实测普通文件、中文与空格文件名、空目录、非空目录、只读文件与批量逐项结果，用户取消、文件被占用、超长路径、网络盘未覆盖。0.4.0 的 `environment.py` / `probe.py` / `verify.py` / `audit.py` / `growth.py` 已在本机跑通，Restart Manager 与待重启判定**只在 Windows 11 单机验证过**，不同版本行为可能差异。
-- **macOS**：上游作者的扫描 / 报告 / 废纸篓删除逻辑保留；0.4.0 的 201 项测试已在 GitHub `macos-latest` runner 全部通过（按环境跳过），临时目录、根目录 realpath、白名单词法匹配等 macOS 差异已修正。**未人工验证**：Finder 自动化授权弹窗、真实废纸篓交互、`scan.py` 的 macOS 扫描分支。macOS 无 CSV 通路，增量审计四件套、Restart Manager 分支、系统更新/待重启检测仍不适用（返回 `unsupported` 或 `unknown`）。
+- **macOS**：上游作者的扫描 / 报告 / 废纸篓删除逻辑保留；0.4.1 的 204 项测试已在 GitHub `macos-latest` runner 全部通过（按环境跳过），临时目录、根目录 realpath、白名单词法匹配等 macOS 差异已修正。**未人工验证**：Finder 自动化授权弹窗、真实废纸篓交互、`scan.py` 的 macOS 扫描分支。macOS 无 CSV 通路，增量审计四件套、Restart Manager 分支、系统更新/待重启检测仍不适用（返回 `unsupported` 或 `unknown`）。
 - **Linux**：不支持，`scan.py` 显式返回 `unsupported_platform`。
 - 详细踩坑见 [lessons-learned-windows.md](references/lessons-learned-windows.md)，历史案例见 [win11-case-study-20260603.md](references/win11-case-study-20260603.md)、[win11-cleanup-case-20260618.md](references/win11-cleanup-case-20260618.md)、[win11-optimization-case-20260715.md](references/win11-optimization-case-20260715.md)。
 

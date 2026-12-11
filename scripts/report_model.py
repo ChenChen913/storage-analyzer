@@ -11,6 +11,8 @@ Agent 手写的 analysis JSON 口径很松（大小是字符串、没有执行�
    候选总量；红档（不建议清理）单独统计，不混进「候选可释放」。
 3. **时间基准**：扫描 / 体检 / 探测 / 报告 / 执行 / 复扫 各自的时间分开记，
    实时值不伪装成扫描时的历史值。
+4. **扫描覆盖**：`ledger.coverage` 单独记录完整/受限/未知，未读取区域不写 0，
+   也不混进候选执行状态桶。
 
 硬性原则：
 - 不伪造：拿不到的数据一律 unknown，不填 0 冒充，不把估算写成实测。
@@ -154,7 +156,74 @@ def _default_action(tier, status):
     return "可尝试移入回收站；执行结果以实际为准"
 
 
-def build_ledger(data, warnings, times=None):
+def build_coverage(scan, times=None):
+    """扫描覆盖是独立口径，不能混进候选账本。
+
+    未读取的磁盘区域是 unknown（未知），不是 0，也不属于任何一个执行状态桶。
+    `permission_blocked` 只统计「候选路径本身权限不足」，不是「整盘还有多少没读到」。
+    """
+    times = times or {}
+    cov = (scan or {}).get("coverage") or {}
+    note = ("扫描覆盖与候选账本分开：未读取区域是未知，不是 0，也不计入候选可释放；"
+            "permission_blocked 只表示候选路径本身权限不足。")
+    if not cov:
+        return {
+            "status": "unknown", "complete": False, "partial": None, "limited": None,
+            "suspect": None, "reused": None, "method": "", "files_scanned": None,
+            "drives": [], "denied_dirs": None, "wiztree_admin": None,
+            "caveats": ["未提供扫描 JSON，无法确认覆盖范围"],
+            "measured_at": times.get("scan_finished_at") or "",
+            "note": note,
+        }
+
+    complete = bool(cov.get("complete"))
+    partial = bool(cov.get("partial"))
+    limited = bool(cov.get("limited"))
+    suspect = bool(cov.get("suspect"))
+    reused = bool(cov.get("reused"))
+    if suspect:
+        status = "suspect"
+    elif reused:
+        status = "reused"
+    elif limited:
+        status = "limited"
+    elif partial or not complete:
+        status = "partial"
+    else:
+        status = "complete"
+
+    caveats = [str(x) for x in (cov.get("caveats") or []) if str(x).strip()]
+    if not complete and not caveats:
+        caveats = ["扫描未声明完整覆盖；未读取区域不能按 0 计，也不能计入候选可释放量"]
+
+    denied = cov.get("denied_dirs")
+    if denied is None:
+        denied = 0
+        for d in cov.get("drives_detail") or []:
+            try:
+                denied += int(d.get("denied") or 0)
+            except (TypeError, ValueError):
+                pass
+
+    return {
+        "status": status,
+        "complete": complete,
+        "partial": partial,
+        "limited": limited,
+        "suspect": suspect,
+        "reused": reused,
+        "method": cov.get("method") or "",
+        "files_scanned": cov.get("files_scanned"),
+        "drives": list(cov.get("drives") or []),
+        "denied_dirs": denied,
+        "wiztree_admin": cov.get("wiztree_admin"),
+        "caveats": caveats[:5],
+        "measured_at": times.get("scan_finished_at") or "",
+        "note": note,
+    }
+
+
+def build_ledger(data, warnings, times=None, scan=None):
     """互斥分桶：候选（绿+黄）按执行状态分桶，红档单独统计。
 
     measured_at 取「扫描结束时间」而不是报告生成时间：账本统计的是扫描时看到的量。
@@ -204,6 +273,7 @@ def build_ledger(data, warnings, times=None):
         "by_nature": {k: _m(v, "按清理性质统计（%s）" % k) for k, v in by_nature.items()},
         "not_recommended_total": _m(red_bytes, "红档：不建议直接清理",
                                     "不计入候选可释放空间"),
+        "coverage": build_coverage(scan, times),
         "items": len(cand.items),
         "errors": errs,
         "note": time_note + "六个执行状态桶互斥且之和等于候选总量；「当前可尝试执行」只是现在可以试，"
@@ -275,7 +345,7 @@ def normalize(data, scan=None, env=None, probe=None):
 
     data["before_after"] = normalize_before_after(data, warnings)
     data["times"] = collect_times(data, scan, env, probe)
-    data["ledger"] = build_ledger(data, warnings, data["times"])
+    data["ledger"] = build_ledger(data, warnings, data["times"], scan=scan)
     data["scan_id"] = data["times"]["scan_id"]
     data["normalized_at"] = now_str()
     return data, warnings

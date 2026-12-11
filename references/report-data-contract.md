@@ -42,6 +42,13 @@
   "candidate_total": 0,
   "by_nature": {"green": {...}, "yellow": {...}, "red": {...}},
   "not_recommended_total": {...},
+  "coverage": {
+    "status": "complete | limited | partial | suspect | reused | unknown",
+    "complete": true, "partial": false, "limited": false,
+    "method": "wiztree", "files_scanned": 0, "drives": ["C:\\"],
+    "denied_dirs": 0, "wiztree_admin": true,
+    "caveats": [], "measured_at": "...", "note": "..."
+  },
   "items": 0,
   "errors": [],
   "note": "..."
@@ -50,6 +57,8 @@
 
 - 六个执行状态桶**互斥**，之和等于 `candidate_total`；`SpaceLedger.check_exclusive()` 会校验，冲突写进 `errors` 与报告提示。
 - `red` 不进候选账本，单独放 `not_recommended_total`，注明「不计入候选可释放空间」。
+- `coverage` 是**扫描覆盖**，不是候选桶。`status != complete` 时，未读取区域只能写「未知」，不能写 0，也不计入候选可释放。`permission_blocked` 只表示候选路径本身权限不足，不能拿来解释整盘盲区。
+- `wiztree_admin` 为 `null` 表示旧扫描或非 WizTree 数据源；为 `false` 表示普通权限，覆盖可能受限。
 - `by_nature` 里的每个数字都是 `Measurement` 形状（值 / 单位 / 时间 / 来源 / 范围 / 可信度 / 是否估算）。
 - 总览进度条画的是「未执行候选」，**不是已释放空间**，按钮下方有说明文字。
 
@@ -105,3 +114,5 @@ python scripts/server.py "%TEMP%\storage_analysis.json" --scan ... --env ... --p
 | 拿旧扫描配新报告 | 时间基准混乱 | `--scan` 用本轮 `scan.py` 输出 |
 | 未复扫就说「已释放 3.2 GB」 | 无法验证 | 说「已移入回收站 / 已删除」，释放量等复扫 |
 | 红档算进候选 | 诱导删除不该删的东西 | 红档单列，不进 `candidate_total` |
+| 把扫描盲区写成 `permission_blocked=0` | 用户误以为全盘已读，实际有未读取区域 | 单列 `ledger.coverage`；未读取区域写「未知」，不写 0 |
+| 用 disk_used − CSV 总量当盲区字节 | hardlink、系统文件会让差额不可靠 | 只报覆盖状态与数据源，不伪造盲区字节 |

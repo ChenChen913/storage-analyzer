@@ -143,6 +143,49 @@ class ReportModelTests(unittest.TestCase):
             "C:\\ab", "green", "likely_available", 20)))
         self.assertEqual(led.totals()["candidate_total"]["value"], 30)
 
+    def test_scan_coverage_is_separate_from_permission_bucket(self):
+        """扫描盲区不能被写成 permission_blocked=0 或 0 字节。"""
+        scan = {"scan_id": "s-cov", "scan_finished_at": "2026-12-10 11:58:00",
+                "coverage": {"method": "wiztree", "complete": False,
+                             "partial": True, "limited": True, "suspect": False,
+                             "files_scanned": 123, "drives": ["C:\\"],
+                             "denied_dirs": 0, "wiztree_admin": False,
+                             "caveats": ["普通权限导出，受保护目录可能漏计"]}}
+        data, _ = report_model.normalize(sample_analysis(), scan=scan)
+        led = data["ledger"]
+        cov = led["coverage"]
+        self.assertEqual(cov["status"], "limited")
+        self.assertFalse(cov["complete"])
+        self.assertFalse(cov["wiztree_admin"])
+        self.assertEqual(cov["caveats"], ["普通权限导出，受保护目录可能漏计"])
+        self.assertIn("不是 0", cov["note"])
+        # 候选路径本身没有权限问题，permission_blocked 仍可为 0；
+        # 它不能被拿来代表扫描盲区。
+        self.assertEqual(led["buckets"]["permission_blocked"]["value"], 0)
+        self.assertNotIn("blind_spot_bytes", cov)
+
+    def test_scan_coverage_unknown_without_scan(self):
+        data, _ = report_model.normalize(sample_analysis())
+        cov = data["ledger"]["coverage"]
+        self.assertEqual(cov["status"], "unknown")
+        self.assertFalse(cov["complete"])
+        self.assertIsNone(cov["files_scanned"])
+        self.assertTrue(cov["caveats"])
+
+    def test_scan_coverage_complete_after_admin_scan(self):
+        scan = {"scan_id": "s-admin", "scan_finished_at": "2026-12-10 11:58:00",
+                "coverage": {"method": "wiztree", "complete": True,
+                             "partial": False, "limited": False, "suspect": False,
+                             "files_scanned": 456, "drives": ["C:\\", "D:\\"],
+                             "denied_dirs": 0, "wiztree_admin": True,
+                             "caveats": []}}
+        data, _ = report_model.normalize(sample_analysis(), scan=scan)
+        cov = data["ledger"]["coverage"]
+        self.assertEqual(cov["status"], "complete")
+        self.assertTrue(cov["complete"])
+        self.assertTrue(cov["wiztree_admin"])
+        self.assertEqual(cov["files_scanned"], 456)
+
     def test_ledger_uses_scan_finish_time_when_available(self):
         scan = {"scan_id": "s-9", "scan_finished_at": "2026-12-10 11:58:00"}
         data, _ = report_model.normalize(sample_analysis(), scan=scan)
@@ -288,6 +331,7 @@ class ReportRenderTests(unittest.TestCase):
     def test_build_report_emits_new_blocks(self):
         html = self._build()
         self.assertIn("空间账本", html)
+        self.assertIn("扫描覆盖", html)
         self.assertIn("时间基准", html)
         self.assertIn("执行状态与可信度", html)
         self.assertIn("renderLedger", html)

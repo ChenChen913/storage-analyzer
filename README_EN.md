@@ -9,7 +9,7 @@
 
 A disk-wide storage analysis Skill for AI agents: environment check → scan → three-tier grading → execution-state probing → safe cleanup in the browser → post-cleanup verification.
 
-Version 0.4.0 ｜ 201 tests (6 skipped on Windows) ｜ zero third-party dependencies ｜ [benchmarks](docs_bench.md)
+Version 0.4.1 ｜ 204 tests (6 skipped on Windows) ｜ zero third-party dependencies ｜ [benchmarks](docs_bench.md)
 
 ## Table of contents
 
@@ -42,7 +42,7 @@ The author's direct motivation: a cleanup tool that an agent can drive directly 
 Requirements:
 
 - Python 3, standard library only, no `pip install`
-- Windows first; macOS core scripts and all 201 tests pass on the GitHub macOS runner (Finder authorization and other interactive steps are not manually verified); Linux scanning is unsupported
+- Windows first; macOS core scripts and all 204 tests pass on the GitHub macOS runner (Finder authorization and other interactive steps are not manually verified); Linux scanning is unsupported
 - Optional: Everything's `es.exe` or WizTree's `WizTree64.exe` — scans are much faster with either
 
 The repository ships no installer. Put the whole directory into your agent's skills path; on the machine this was developed on it lives at `~/.agents/skills/storage-analyzer`.
@@ -204,7 +204,7 @@ storage-analyzer/
 ├── references/           # 20 reference documents, split by scenario
 ├── assets/
 │   └── report_template.html
-├── tests/                # 201 unit tests + render smoke + benchmark script
+├── tests/                # 204 unit tests + render smoke + benchmark script
 └── state/                # Runtime state, ignored by .gitignore
 ```
 
@@ -261,7 +261,7 @@ Only inventories younger than 24 hours are reused by default (`--max-csv-age`). 
 ## Known limitations
 
 - **Linux is unsupported**: `scan.py` returns `unsupported_platform` there.
-- **macOS is CI-verified only**: core scripts and all 201 tests pass on the GitHub macOS runner (skipped by environment), but Finder automation authorization, the real Trash, and the macOS branch of `scan.py` have not been manually exercised. Restart Manager probing and update/reboot detection still return `unknown` or are inapplicable there.
+- **macOS is CI-verified only**: core scripts and all 204 tests pass on the GitHub macOS runner (skipped by environment), but Finder automation authorization, the real Trash, and the macOS branch of `scan.py` have not been manually exercised. Restart Manager probing and update/reboot detection still return `unknown` or are inapplicable there.
 - **Blind spots without admin rights**: a normal-privilege WizTree export cannot read `WindowsApps` and similar protected directories, and then `coverage.limited=true`. Volume Shadow Copy storage (`System Volume Information`) is never readable, so totals show a gap.
 - **L3 protection also blocks some real junk**: installers in Downloads, temp files on the Desktop, large folders under `Documents` can only be handled by hand. This is a deliberate trade-off — fewer deletions, fewer mistakes.
 - **Probing has sampling limits**: large directories are sampled (200 files, depth 2), so a lock deep inside may be missed. `likely_available` only means "you can try now".
@@ -279,8 +279,3 @@ For a new cleanup rule, add it to `RULES` in `scripts/rules.py` and add a test. 
 [MIT](LICENSE) © 2026 数字生命卡兹克 (Digital Life Kazike)
 
 This repository is adapted from `storage-analyzer` in [KKKKhazix/khazix-skills](https://github.com/KKKKhazix/khazix-skills). Only that single skill is modified and published here; see [NOTICE](NOTICE) for attribution and the exact scope of changes.
-
-
-
-
-

@@ -167,6 +167,10 @@
     padding:20px 24px;margin-bottom:24px}
   .ledger h3{font-size:15px;margin:0 0 6px}
   .ledger .hint{font-size:12px;color:var(--sub);margin-bottom:14px;line-height:1.7}
+  .ledger .covnote{font-size:12px;line-height:1.7;margin:0 0 14px;padding:10px 12px;
+    border-radius:8px;background:#f6f8fa;border:1px solid var(--line);color:var(--sub)}
+  .ledger .covnote b{color:var(--text)}
+  .ledger .covnote .warn{color:var(--red);font-weight:600}
   .lgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}
   .litem{border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:#fafbfc}
   .litem .k{font-size:12px;color:var(--sub);display:flex;align-items:center;gap:6px}
@@ -715,7 +719,7 @@ function renderDenied(){
 // 0.4.0：执行状态（独立维度）/ 空间账本 / 时间基准 / 清理前后对比
 // ---------------------------------------------------------------------------
 const EXEC_LABEL = {
-  likely_available:'当前可尝试执行', in_use:'存在占用风险', permission_blocked:'权限不足',
+  likely_available:'当前可尝试执行', in_use:'存在占用风险', permission_blocked:'候选路径权限不足',
   pending_restart:'需等待/重启', user_keep:'你要求保留', unknown:'无法确认'
 };
 
@@ -756,12 +760,29 @@ function renderLedger(){
   const verified = ba && ba.verification_status==='verified_by_rescan';
   const rel = verified ? ba.actual_released_bytes : null;
   const relAlloc = verified ? ba.actual_released_allocated_bytes : null;
+  const cov = L.coverage || {};
+  const covLabel = {complete:'完整覆盖', limited:'覆盖受限（普通权限）',
+    partial:'覆盖不完整', suspect:'结果可疑', reused:'复用旧清单',
+    unknown:'未知'}[cov.status] || '未知';
+  const covBits = [`扫描覆盖：<b>${esc(covLabel)}</b>`];
+  if(cov.method) covBits.push(`数据源 ${esc(cov.method)}`);
+  if(cov.files_scanned!=null) covBits.push(`已读 ${Number(cov.files_scanned).toLocaleString()} 个文件`);
+  if(cov.wiztree_admin===true) covBits.push('WizTree 管理员/MFT 模式');
+  if(cov.wiztree_admin===false) covBits.push('WizTree 普通权限');
+  covBits.push(cov.complete
+    ? '未读取区域：无（本轮完整覆盖）'
+    : '未读取区域：<span class="warn">未知（不是 0）</span>');
+  const covCaveats = (cov.caveats||[]).length
+    ? `<br>覆盖提示：${esc((cov.caveats||[]).join('；'))}` : '';
+  const covHtml = cov.status ? `<div class="covnote">${covBits.join(' · ')}${covCaveats}
+    <br>${esc(cov.note||'扫描覆盖与候选账本分开；未读取区域不计入候选可释放。')}</div>` : '';
   return `<div class="ledger">
     <h3>空间账本（互斥分桶）</h3>
     <div class="hint">${esc(L.note||'')}<br>
       绿灯候选 <b>${fmtBytes((nat.green||{}).value)}</b> ·
       黄灯候选 <b>${fmtBytes((nat.yellow||{}).value)}</b> ·
       红档不建议清理 <b>${fmtBytes(red.value)}</b>（不计入候选可释放）。</div>
+    ${covHtml}
     <div class="lgrid">
       <div class="litem total"><div class="k">候选可释放（绿+黄）</div>
         <div class="v">${fmtBytes(total.value)}</div>

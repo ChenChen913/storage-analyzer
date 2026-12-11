@@ -84,6 +84,7 @@ python3 scripts/build_report.py /tmp/storage_analysis.json ~/Desktop/storage-rep
 - 磁盘进度条的彩色段是**尚未执行的候选量**（估算），不是已释放空间；模板在条下自动加 `bar-note` 说明。绿/橙/红仍按 `tier_stats` 分段，蓝为系统及其他余量，灰为可用。
 - `summary.tier_stats` 的 green / yellow / red 三个值都要以可解析的 GB 数字开头（如 "约 27.8 GB"），脚本从中取数算分段。
 - **空间账本**（`ledger`）是另一套口径：六个执行状态互斥分桶 + 候选总量 + 红档单列 + 「清理后实际释放」。它回答「现在能试多少」，进度条回答「多少东西还没处理」，两者不要互相替代。
+- **扫描覆盖**（`ledger.coverage`）必须和候选账本分开显示：`complete` / `limited` / `partial` / `suspect` / `unknown`、数据源、已读文件数、是否管理员模式。未读取区域只能写「未知」，不能写 0，也不能算进候选可释放；`permission_blocked` 只代表候选路径权限，不代表整盘盲区。
 - **时间基准**（`times`）逐项显示扫描 / 体检 / 探测 / 报告生成 / 清理 / 复扫时间；缺哪项就不显示哪项，不用别的时间补。
 - **多盘统计**：`tier_stats` 只填系统盘的量（否则进度条分段会超过 C 盘已用，视觉错乱）；非系统盘的 🟡/🔴 分析写进 `summary.priority` 文本，绿灯可保留跨盘卡片并标注「（D 盘）」。
 

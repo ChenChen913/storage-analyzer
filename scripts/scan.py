@@ -673,7 +673,8 @@ def scan_windows(opts):
                 "files_scanned": 0, "reused_csv": [],
                 "drives_detail": [], "fallback_reasons": [],
                 "denied_dirs": 0, "errors": [], "partial": False,
-                "caveats": [], "limited": False, "suspect": False}
+                "caveats": [], "limited": False, "suspect": False,
+                "wiztree_admin": bool(opts.get("wiztree_admin"))}
     used = set()
     reused_drives = []
     for drive in drives:
