@@ -342,11 +342,12 @@ def collect_times(data, scan, env, probe):
     ba = data.get("before_after") or {}
     prior = data.get("times") or {}
     return {
-        "scan_id": scan.get("scan_id") or data.get("scan_id") or "",
-        "scan_started_at": scan.get("scan_started_at") or data.get("scan_started_at") or "",
-        "scan_finished_at": scan.get("scan_finished_at") or data.get("scan_finished_at") or "",
+        "scan_id": scan.get("scan_id") or data.get("scan_id") or prior.get("scan_id", ""),
+        "scan_started_at": scan.get("scan_started_at") or data.get("scan_started_at") or prior.get("scan_started_at", ""),
+        "scan_finished_at": scan.get("scan_finished_at") or data.get("scan_finished_at") or prior.get("scan_finished_at", ""),
         "env_captured_at": env.get("captured_at") or prior.get("env_captured_at", ""),
-        "probe_assessed_at": probe.get("assessed_at") or prior.get("probe_assessed_at", ""),
+        "probe_assessed_at": (probe.get("assessed_at", "") if "assessments" in probe
+                              else prior.get("probe_assessed_at", "")),
         "report_generated_at": data.get("generated_at") or now_str(),
         "cleanup_executed_at": ba.get("executed_at") or "",
         "rescan_at": ba.get("rescan_at") or "",
@@ -416,17 +417,46 @@ def normalize(data, scan=None, env=None, probe=None):
     data = data if isinstance(data, dict) else {}
     if data.get("schema_version", 1) != 1:
         raise ValueError("不支持的 schema_version，请保留原始报告")
+    if scan:
+        if scan.get("scan_id") and data.get("scan_id") and scan["scan_id"] != data["scan_id"]:
+            raise ValueError("scan_id 与本轮不符，请检查扫描和分析文件")
+        # Prefer measured fields, keeping annotations absent from the scan.
+        data["system"] = {**(data.get("system") or {}), **(scan.get("system") or {})}
+        for key in ("scan_id", "scan_started_at", "scan_finished_at", "scan_seconds", "coverage"):
+            if key in scan and scan[key] is not None and scan[key] != "":
+                data[key] = scan[key]
+    data.setdefault("system", {})
+    if not isinstance(data["system"], dict):
+        raise ValueError("system 应为对象")
     if scan is None and data.get("coverage"):
         scan = data
+    if probe is not None:
+        if probe.get("scan_id") and probe["scan_id"] != data.get("scan_id"):
+            raise ValueError("probe.scan_id 与本轮不符，请重新探测")
+        if not isinstance(probe.get("assessments"), list):
+            raise ValueError("probe.assessments 应为数组")
+        data["notices"] = [msg for msg in data.get("notices", []) if not msg.startswith("未提供探测")]
     probe_index = _index_by_path((probe or {}).get("assessments") or [])
 
     for tier in SECTIONS:
-        items = data.get(tier)
+        items = data.setdefault(tier, [])
         if not isinstance(items, list):
-            continue
-        for it in items:
-            if isinstance(it, dict):
-                normalize_item(it, tier, probe_index, warnings)
+            raise ValueError(f"{tier} 应为数组")
+        for index, it in enumerate(items):
+            if not isinstance(it, dict):
+                raise ValueError(f"{tier}[{index}] 应为对象")
+            if it.get("scan_id") and data.get("scan_id") and it["scan_id"] != data["scan_id"]:
+                raise ValueError(f"{tier}[{index}].scan_id 与本轮不符")
+            # A normalized draft may contain "unknown" or an older probe.
+            # Preserve manual notes and explicit keep decisions across refreshes.
+            if probe is not None and it.get("exec_status") != "user_keep":
+                if it.get("recommended_action") == _default_action(tier, it.get("exec_status")):
+                    it.pop("recommended_action", None)
+                for key in ("exec_status", "exec_confidence", "exec_caveats",
+                            "blocking_processes", "permission_status", "needs_close_app",
+                            "needs_reboot"):
+                    it.pop(key, None)
+            normalize_item(it, tier, probe_index, warnings)
 
     data["schema_version"] = 1
     data["before_after"] = normalize_before_after(data, warnings)
@@ -440,7 +470,7 @@ def normalize(data, scan=None, env=None, probe=None):
 def main():
     ap = argparse.ArgumentParser(description="归一化 analysis JSON（双维度 + 空间账本 + 时间基准）")
     ap.add_argument("src", help="analysis JSON")
-    ap.add_argument("--scan", default="", help="scan.py 的 JSON（取 scan_id 与起止时间）")
+    ap.add_argument("--scan", default="", help="扫描 JSON（源设备、磁盘、覆盖范围与时间）")
     ap.add_argument("--env", default="", help="environment.py 的 JSON")
     ap.add_argument("--probe", default="", help="probe.py 的 JSON")
     ap.add_argument("--out", default="", help="写出归一化后的 JSON")

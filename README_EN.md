@@ -22,7 +22,18 @@ python storage_analyzer.py analyze --scan examples/round2.json --previous state/
 
 Open `state/demo2/report.html`. Code Cache grew by 712 MiB, GPUCache grew again, and Archive retains a previous keep decision. Search for `Cache` to narrow the subtotal without changing the overall ledger. The sample dates are historical, so an age warning is expected. Use fresh output directories for subsequent runs.
 
-![Offline report with synthetic disk usage and growth figures](assets/report-preview.png)
+### Interactive report V4
+
+The CLI, standalone builder and local server now default to V4. Select a volume, use the green, yellow and red sections to filter directories, and open a row to review evidence and execution status. An imported CSV also supplies file types, large files and application summaries. A draft starts with all items in yellow.
+
+To try the two-volume example below, run `python storage_analyzer.py report --analysis examples/reviewed.json --out-dir state/reviewed`. Open `state/reviewed/report.html`. The example uses fictional data with no cleanup targets.
+
+![V4 with two volumes, growth ranking and risk tiers](assets/report-v4-preview.png)
+
+- Add `--template classic` to any report command for the [original layout](assets/report-preview.png). Both templates share the same ledger.
+- `python scripts/server.py state/reviewed/analysis.json --read-only` serves V4 at `/` and `/v4`. **文件操作** opens the classic controls at `/classic`. The server still enforces all permissions.
+- Offline HTML exports include the whole report without action credentials. CSV exports follow filters. Review personal paths and device details before sharing either file.
+- Reports retain the source computer’s identity. Add `--local-device` to `analyze --csv` only for an inventory from the current computer. This reads current device and volume metadata.
 
 | Platform | Native scan | Offline report |
 |---|---|---|
@@ -126,7 +137,7 @@ Actual output from the report server (counts vary with the scan):
 ```text
 $ python scripts/server.py "%TEMP%\storage_analysis.json" --scan "%TEMP%\storage_scan.json"
 报告服务已启动：http://127.0.0.1:30228/
-绿灯可删 40 项 | 黄灯可移回收站/打开文件夹 15 项 | 页面上点
+交互报告 http://127.0.0.1:30228/v4 | 经典版文件操作 http://127.0.0.1:30228/classic
 权限级别：L1 移回收站（默认）。
 永久删除：关闭（默认）。需要时加 --allow-rm 启动并在网页逐路径授权。
 L3 永不删除：系统目录、用户文档/下载/桌面、应用数据库、登录态、凭据与源码仓库。
@@ -180,6 +191,8 @@ Main `server.py` flags:
 | `--port` | `0` | Listen port, 0 means random |
 | `--no-browser` | off | Do not open a browser on start |
 | `--status` | — | Print the previous session state (pid / port / alive) and exit |
+| `--template` | `v4` | Choose `v4` or `classic` for the landing page |
+| `--inspection` | empty | Output of `inspector.py all` from this scan |
 | `--scan` / `--env` / `--probe` | empty | This round's scan / env / probe JSON for time basis and execution state |
 
 Other scripts:
@@ -215,6 +228,7 @@ storage-analyzer/
 │   ├── drilldown.py      # Single-directory drill-down (live / inventory modes)
 │   ├── inventory.py      # CSV parsing, directory tree, file-type and app profiles
 │   ├── contracts.py      # Data contracts and the mutually exclusive space ledger
+│   ├── device_info.py
 │   ├── report_model.py   # Report normalization: two dimensions + ledger + time basis
 │   ├── build_report.py   # Inject analysis JSON into the template, emit static report
 │   ├── server.py         # Local report server + four-level permission API
@@ -226,6 +240,7 @@ storage-analyzer/
 │   └── report_util.py    # Escaping before template injection
 ├── references/           # 20 reference documents, split by scenario
 ├── assets/
+│   ├── report_v4.html
 │   └── report_template.html
 ├── tests/                # unit tests + render smoke + benchmark script
 └── state/                # Runtime state, ignored by .gitignore
@@ -267,7 +282,7 @@ The table holds the directory tree fixed at 552 nodes. Memory depends on the num
 It falls back to a full `os.scandir` walk. It works, but a million files takes tens of minutes. With either index tool, a single drive usually takes a dozen seconds.
 
 **Some items have no "Move to Recycle Bin" button?**
-The item has no `trash_paths`, or its path is outside the allowed roots. When the execution state is `in_use` / `permission_blocked` / `pending_restart` the button is still there, but the card shows the blocking process or reason; a failed click reports per-item errors and never degrades to a more dangerous operation.
+Open **文件操作** on the local server. Offline reports are read-only. In the classic view, the item may lack `trash_paths`, or its path is outside the allowed roots. When the execution state is `in_use` / `permission_blocked` / `pending_restart` the button is still there, but the card shows the blocking process or reason; a failed click reports per-item errors and never degrades to a more dangerous operation.
 
 **Clicking "delete permanently" returns 403?**
 Permanent deletion is off by default in 0.4.0. Either the server was started without `--allow-rm`, the confirmation phrase was wrong, the grant expired (600 s default), the report changed (fingerprint), or the server restarted (grants are in-memory). Grant again in the browser; do not work around it.

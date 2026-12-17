@@ -19,7 +19,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: 语法检查
         shell: bash
-        run: python -m py_compile scripts/*.py
+        run: python -m py_compile storage_analyzer.py scripts/*.py
       - name: 单元测试（不设 SA_REAL_RECYCLE，真实回收站用例自动跳过）
         shell: bash
         run: python -m unittest discover -s tests -v

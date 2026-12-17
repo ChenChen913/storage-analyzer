@@ -8,7 +8,19 @@
 - 静态报告中 `comparison.rows` 按字节增量降序排列。再次增长表示历史样本曾大于零，上一轮实测为零，本轮又大于零。`registry` 中的 `unobserved` 表示未观测到，可能与阈值或扫描范围有关。
 
 
-`scripts/report_model.py` 负责把 Agent 写的 analysis JSON 归一成报告可用的结构。所有字段名以本文件与 `scripts/contracts.py` 为准；模板 `assets/report_template.html` 只消费归一化后的结构。
+`scripts/report_model.py` 负责把 Agent 写的 analysis JSON 归一成报告可用的结构。第四版 `assets/report_v4.html` 与经典版 `assets/report_template.html` 共用归一化数据。`--template` 选择显示方式，不改变分级或权限。
+
+## 设备、磁盘与空间构成
+
+| 字段 | 来源与回退 |
+|---|---|
+| `system.device` | 可选对象。`vendor`、`model`、`code`、`chip`、`os`、`version`、`build`、`feature`、`platform`、`distro`、`arch` 和 `source` 描述扫描设备。缺失时使用已有的 `system` 字段 |
+| `system.disks[]`、`system.volumes[]` | 卷名 `name`、挂载位置 `mount`、`filesystem` 和 `total_bytes`、`used_bytes`、`free_bytes`。兼容 `total`、`used`、`free` 容量文本及早期 `disk_*` 字段。按挂载位置合并，`storage_group` 可标记共享容量 |
+| `coverage.drives_detail[]` | 各卷的数据来源、读取状态、文件数和权限限制。设备上的卷可以多于此次扫描的卷 |
+| `inspection` | `inspector.py all` 的 `result`。按需使用 `types.types`、`big.files`、`apps.apps`、`userdata.dirs` 和 `caches.dirs`。外部数据也可提供 `stale_files.files` 和 `duplicates.groups`。这些视图可能重叠，不加入候选总量 |
+| `inspection_time`、`inspection_warnings` | 清单汇总时间与警告。缺失时不使用其他阶段的时间替代 |
+
+离线 HTML 的导入功能读取包含 `ledger` 的归一化 `analysis.json`。原始扫描请先用 `analyze --scan`，旧版分析可用 `report --analysis` 重建。HTML 保存整份报告，CSV 只导出当前筛选结果。
 
 ## 两个维度，不许合并
 
@@ -105,9 +117,12 @@
 # 只归一化，检查字段是否齐全
 python scripts/report_model.py "%TEMP%\storage_analysis.json" --scan "%TEMP%\storage_scan.json" --env "%TEMP%\storage_env.json" --probe "%TEMP%\probe.json" --out "%TEMP%\normalized.json"
 
-# 静态报告 / 报告服务（内部走同一个 normalize）
-python scripts/build_report.py "%TEMP%\storage_analysis.json" "%TEMP%\report.html" --scan ... --env ... --probe ...
-python scripts/server.py "%TEMP%\storage_analysis.json" --scan ... --env ... --probe ...
+# 第四版离线和服务报告
+python scripts/build_report.py analysis.json report.html --scan scan.json --inspection inspect.json
+python scripts/server.py analysis.json --scan scan.json --inspection inspect.json
+
+# 经典版仍可单独生成
+python scripts/build_report.py analysis.json classic.html --template classic
 ```
 
 ## 常见口径错误

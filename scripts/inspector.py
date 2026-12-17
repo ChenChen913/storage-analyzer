@@ -148,7 +148,8 @@ _MISS = object()
 class _Acc:
     """所有维度共用一次 CSV 遍历，避免百万级清单被重复读 4-5 遍。"""
 
-    def __init__(self, top=25, min_mb=100.0, limit=50):
+    def __init__(self, top=25, min_mb=100.0, limit=50, *, offline=False):
+        self.offline = offline
         self.top = top
         self.limit = limit
         self.min_bytes = int(min_mb * 2 ** 20)
@@ -206,7 +207,7 @@ class _Acc:
                 del self.big[self.limit:]
 
         # 用户数据：受保护的用户目录，或高可信度的用户数据扩展名
-        reason = self._prot_cache(p)
+        reason = None if self.offline else self._prot_cache(p)
         kind = None
         if reason and ("个人数据" in reason or "用户配置" in reason):
             kind = "protected_user_dir"
@@ -465,8 +466,13 @@ def cmd_denied(scan_json, budget):
 
 def cmd_all(csvs, budget, top=25, min_mb=100.0, limit=50, live=False):
     """单次遍历同时产出五类结果（app_profile 复用同一条行流）。"""
-    acc = _Acc(top=top, min_mb=min_mb, limit=limit)
-    apps = inventory.app_profile(acc.feed(_rows(csvs, budget)),
+    return summarize(_rows(csvs, budget), top, min_mb, limit)
+
+
+def summarize(rows, top=25, min_mb=100.0, limit=50, *, offline=False):
+    """Consume a row stream once. Offline imports must not probe source paths."""
+    acc = _Acc(top=top, min_mb=min_mb, limit=limit, offline=offline)
+    apps = inventory.app_profile(acc.feed(rows),
                                  min_bytes=int(min_mb * 2 ** 20))
     return {
         "types": acc.types_result(),

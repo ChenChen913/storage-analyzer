@@ -26,6 +26,7 @@ import sys
 import time
 import csv
 
+import device_info
 import inventory
 import statefile
 
@@ -149,7 +150,7 @@ def system_info_macos():
     info["purgeable"] = pm.group(1).strip() if pm else ""
     info["disk_name"] = "Macintosh HD"
     info["disks"] = [{"name": "Macintosh HD", "total": total, "used": used, "free": free}]
-    return info
+    return device_info.enrich(info)
 
 
 def scan_macos():
@@ -584,7 +585,7 @@ def system_info_windows():
     info["purgeable"] = ""
     info["disk_name"] = sysdrive
     info["disks"] = list_drives_windows()
-    return info
+    return device_info.enrich(info)
 
 
 def dir_size_bytes(path):

@@ -3,8 +3,8 @@ name: storage-analyzer
 description: >
   Windows / macOS 存储分析助手（自动识别系统，扫描阶段全程只读）。扫描整机磁盘占用，找出
   占空间大户，把每一项分成 🟢可自动清理 / 🟡需人工判断 / 🔴谨慎清理 三级并给出
-  可执行处置方案，生成排版精美、可折叠、命令可一键复制的交互式 HTML 报告，并可
-  起本地服务在网页上处理（移回收站；永久删除需用户逐路径授权，默认关闭）。0.4.0 起还会做
+  可执行处置方案，默认生成第四版交互报告，支持按磁盘、清理分级及状态筛选，并可
+  通过本地服务的「文件操作」打开经典版（永久删除默认关闭，需用户逐路径授权）。0.4.0 起还会做
   扫描前环境体检、清理候选的执行状态探测（占用/权限/待重启）、清理前后复扫验证，
   以及按变化幅度自适应调整强度的跨轮审计。务必在以下场景
   使用：用户说"存储分析""磁盘满了""C盘/硬盘满了""空间不够""清理空间"
@@ -20,6 +20,10 @@ description: >
 # Storage Analyzer
 
 对 Windows（主）/ macOS（次）做一次只读存储分析，产出交互式 HTML 报告。流程：环境体检 → 扫描 → 增量审计 → 分析分级 → 执行状态探测 → 生成网页 → 清理与复扫验证 → 收尾。
+
+## 报告入口
+
+优先使用仓库自带的第四版交互报告。`storage_analyzer.py`、`scripts/build_report.py` 和 `scripts/server.py` 都默认使用 `assets/report_v4.html`。交付正式生成的网页，禁止把示例数据、预览设备或手写替代页面混入结果。用户希望沿用旧版时，加 `--template classic` 使用保留的 `assets/report_template.html`。
 
 ## 只读草稿入口
 
@@ -63,8 +67,8 @@ description: >
 - **浏览器 / 应用缓存只删纯缓存。** 登录态文件（`Cookies`、`Login Data`、`Web Data`、`Bookmarks`、`Extensions`、`Preferences`、`History`）一条都不能丢；逐子目录判定见 [safe-cache-paths-windows.md](references/safe-cache-paths-windows.md)。
 - **估算标注清楚。** 涉及“可释放空间”一律说明是估算值。
 - **路径、命令保留原文不翻译。**
-- **JSON 必须匹配模板 schema。** 字段名和结构严格对照 `scripts/build_report.py` 顶部注释——`green`/`yellow`/`red` 是顶层数组（不是嵌套在 `tiers` 下），字段名用 `size_estimate`/`kill_processes`/`commands`/`content_profile`/`why_manual`/`disposal`/`why_keep`/`indirect_release` 等。模板是 `assets/report_template.html`，不存在“模板不对”，只有“JSON 格式不匹配”。生成后先用 `server.py` 验证：看到“绿灯可删 N 项”即表示解析成功。
-- **报告用网址提供，不生成桌面文件。** 始终通过 `server.py` 起本地服务，用 `browser_navigate` 打开 `http://127.0.0.1:PORT/`。绝不在桌面或任何位置生成静态 HTML，除非用户明确说“给我一份离线留存的文件”。
+- **数据按[报告契约](references/report-data-contract.md)填写。** `green`、`yellow`、`red` 是顶层数组。保留本轮 `system.device`、`system.disks`、`system.volumes` 和 `coverage`。缺失型号、容量或历史时标明未知，不用查看报告的电脑信息补齐。
+- **完整 Skill 流程交付本地服务网址。** 用 `server.py` 打开根路径，核对设备、扫描时间、卷列表、三色分区及目录明细。需要操作时从右上角「文件操作」进入同一服务的 `/classic`。用户只要报告或离线留存时，交付只读 HTML 即可。
 - **已清理项不再展示。** 用户授权清理后重新生成报告时，已清理的绿灯项直接从 JSON 移除。🟡/🔴 不受此限（它们代表“决策”而非“可执行操作”）。例外：用户明确说“把清理过的也列出来看看”。
 - **跨轮记忆（v3）。** 每轮结束必须跑 `registry.py baseline`；分析中每个 ≥20MB 目录的定性必须用 `registry.py mark` 写回；下轮从 `registry.py diff` 的增量清单开始，没跑 diff 就开始分析视为流程违规。
 - **成套清理由规则引擎兜底（v3）。** 清理候选必须先跑 `rules.py` 拿成组结果，agent 只做复核定性。禁止按文件名模式手工挑文件——实战教训：手工按文件名模式挑了少数压缩包，同目录同类文件整批漏网，下一轮成了“新发现”。
@@ -180,33 +184,23 @@ python scripts/probe.py --paths "<候选1>" "<候选2>" --env "%TEMP%\storage_en
 
 🟢 候选必须用 `drilldown.py` 深入 2-3 层，把纯缓存和用户数据分开，逐目录判定读 [safe-cache-paths-windows.md](references/safe-cache-paths-windows.md)。`size` / `size_estimate` 写成“约 14 GB”即可，不要再加“（估算）”。分析细节、清理命令写法、清理后前后对比脚本见 [analysis-guide.md](references/analysis-guide.md)。
 
-### Step 3 生成交互报告
+### Step 3 生成第四版交互报告
 
 把分析结果写成 analysis JSON（schema 见 `scripts/build_report.py` 顶部注释）。报告会自动读取 `state/last_diff.json` 和 `state/registry.json` 标注「新发现 / 删后复发」，所以**必须先跑 `registry.py diff`**；静态模式可用 `--no-history` 关闭。
 
 **每个候选必须带证据（0.4.0）**：`size_bytes`（或 `size_estimate`）、`source`（数据源）、`confidence`（high/medium/low/unknown）、`measured_at`、`exec_status` 与 `exec_confidence`。缺字段会被 `report_model.py` 归一到 `unknown` 并计入报告里的「口径提示」，不许口头补数字。
 
-生成报告的两种方式：
-
-```bash
-# 静态报告（用户要离线留存时才用）
-python scripts/build_report.py "%TEMP%\storage_analysis.json" "%TEMP%\report.html" --scan "%TEMP%\storage_scan.json" --env "%TEMP%\storage_env.json" --probe "%TEMP%\probe.json"
-
-# 报告服务（默认方式）
-python scripts/server.py "%TEMP%\storage_analysis.json" --scan "%TEMP%\storage_scan.json" --env "%TEMP%\storage_env.json" --probe "%TEMP%\probe.json"
-```
-
-`--scan/--env/--probe` 的作用是让报告里的时间基准、空间账本、执行状态都来自本轮真实数据；不传就只能用 analysis JSON 里已有的字段，报告会标「来源缺失」。
-
-**🟢 项必须带 `trash_paths`**（具体可删的绝对路径数组，Windows 用反斜杠）。默认允许根目录是 `%USERPROFILE%` 与 `Program Files`；要放行其他盘（如 `D:\Cache`），启动时加 `--allow-root "D:\"`。漏了 `trash_paths` 或路径不在允许根内，网页删除按钮不会出现。
+Windows 在 cmd 中运行以下命令。使用 Step 1.5 生成的 `inspect.json` 展示文件类型、大文件、应用、个人资料和缓存。仅传本轮实际生成的输入，缺少可选文件时省略对应选项。
 
 ```cmd
-python scripts\server.py %TEMP%\storage_analysis.json --scan %TEMP%\storage_scan.json --env %TEMP%\storage_env.json --probe %TEMP%\probe.json
+python scripts/server.py "%TEMP%\storage_analysis.json" --scan "%TEMP%\storage_scan.json" --env "%TEMP%\storage_env.json" --probe "%TEMP%\probe.json" --inspection "%TEMP%\inspect.json"
 ```
 
-```bash
-python3 scripts/server.py /tmp/storage_analysis.json
-```
+macOS 可用 `python3 scripts/server.py /tmp/storage_analysis.json --scan /tmp/storage_scan.json`。使用 `du` 汇总时无需提供 CSV 分析结果。Linux 支持离线导入，在确认 CSV 来自当前电脑时才使用 `analyze --csv 清单.csv --local-device`。
+
+离线交付可运行 `python scripts/build_report.py analysis.json report.html --scan scan.json`。需要时追加上述参数。第四版的「导出报告」也可保存独立 HTML，导出文件包含完整数据，只有 CSV 遵循当前筛选。提醒用户检查设备信息和个人路径后再分享。
+
+本地服务根路径展示第四版，`/v4` 和 `/classic` 可随时切换。需要处置的绿灯项只填写已核实的绝对 `trash_paths`，缺少依据时保持只读。默认允许根为用户主目录和 Windows 的 Program Files，确需额外目录时仅加具体的 `--allow-root`。处理前按 Step 3.5 记录基线。
 
 `server.py` 起在 127.0.0.1 + 随机端口 + 随机 token，自动打开浏览器。安全模型（0.4.0，细则见 [security-model.md](references/security-model.md)）：
 
@@ -237,7 +231,7 @@ python scripts/verify.py compare --before "%TEMP%\before.json" --out "%TEMP%\aft
 - 对比项包括：逐项是否真的消失、残留路径、删后复发、磁盘可用空间变化（同一次测量口径）。
 - 用户已经先删了、没取基线 → 如实标「未验证」，不要用「扫描前后 disk_used 相减」冒充实际释放。
 
-启动流程、静态报告、排版字段（`summary.overview`、`tier_stats`、进度条分段、空间账本、时间基准）、无按钮排障见 [reporting-guide.md](references/reporting-guide.md) 与 [report-data-contract.md](references/report-data-contract.md)。
+第四版与经典版切换、设备与多盘数据、空间账本、时间基准及排障见 [reporting-guide.md](references/reporting-guide.md) 与 [report-data-contract.md](references/report-data-contract.md)。
 
 ### Step 4 对话里给摘要
 

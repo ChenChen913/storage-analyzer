@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "scan_id": "example-reviewed",
+  "scan_started_at": "2026-01-02 09:00:00",
+  "scan_finished_at": "2026-01-02 09:00:37",
+  "generated_at": "2026-01-02 09:02:10",
+  "scan_seconds": 37,
+  "system": {
+    "os": "Windows 11 Pro",
+    "build": "26100",
+    "arch": "x64",
+    "device": {"vendor": "Lenovo", "model": "ThinkPad X1 Carbon", "feature": "24H2"},
+    "disk_name": "C:",
+    "disk_total": "476 GB",
+    "disk_used": "389 GB",
+    "disk_free": "87 GB",
+    "filesystem": "NTFS",
+    "disks": [
+      {"name": "C:", "total": "476 GB", "used": "389 GB", "free": "87 GB", "filesystem": "NTFS"},
+      {"name": "D:", "total": "931 GB", "used": "574 GB", "free": "357 GB", "filesystem": "NTFS"}
+    ]
+  },
+  "coverage": {
+    "method": "CSV",
+    "drives": ["C:\\", "D:\\"],
+    "complete": true,
+    "files_scanned": 838274
+  },
+  "green": [
+    {
+      "name": "剪辑预览缓存", "path": "D:\\Studio\\PreviewCache", "size_bytes": 12884901888,
+      "source": "CSV", "measured_at": "2026-01-02 09:00:37", "confidence": "high",
+      "content_profile": "仅包含可重新渲染的预览帧，项目文件和原始素材保存在其他目录。",
+      "exec_status": "in_use", "blocking_processes": [{"name": "Studio"}]
+    },
+    {
+      "name": "浏览器代码缓存", "path": "C:\\Apps\\Browser\\Code Cache", "size_bytes": 1610612736,
+      "source": "CSV", "measured_at": "2026-01-02 09:00:37", "confidence": "high",
+      "content_profile": "浏览器可重新生成的编译缓存。书签、登录状态和配置均在其他目录。"
+    }
+  ],
+  "yellow": [
+    {
+      "name": "下载与安装包", "path": "C:\\Users\\Demo\\Downloads", "size_bytes": 25769803776,
+      "source": "CSV", "measured_at": "2026-01-02 09:00:37",
+      "why_manual": "下载目录含安装包和未归档的个人文件。",
+      "disposal": "按日期和类型分组，保留个人文件。核对安装包能否重新下载，再决定是否清理。"
+    },
+    {
+      "name": "项目导出", "path": "D:\\Projects\\Exports", "size_bytes": 45097156608,
+      "source": "CSV", "measured_at": "2026-01-02 09:00:37",
+      "why_manual": "成片可能是唯一交付副本。",
+      "disposal": "先核对工程与归档副本，确认可恢复后再处理重复导出。"
+    }
+  ],
+  "red": [
+    {
+      "name": "原始视频素材", "path": "D:\\Projects\\Footage", "size_bytes": 171798691840,
+      "source": "CSV", "measured_at": "2026-01-02 09:00:37",
+      "why_keep": "工程文件会引用这些原始素材，移除会导致素材离线。",
+      "indirect_release": "通过剪辑软件的媒体管理功能归档完整项目，验证归档可打开。"
+    },
+    {
+      "name": "邮件资料库", "path": "C:\\Data\\Mail", "size_bytes": 19327352832,
+      "source": "CSV", "measured_at": "2026-01-02 09:00:37",
+      "why_keep": "本地邮件和附件可能尚未同步。",
+      "indirect_release": "在邮件应用内确认同步和归档状态。"
+    }
+  ],
+  "comparison": {
+    "comparable": true,
+    "from": "2025-12-26 09:00:22",
+    "to": "2026-01-02 09:00:37",
+    "rows": [
+      {"path": "D:\\Projects\\Exports", "before_bytes": 34359738368, "after_bytes": 45097156608, "delta_bytes": 10737418240},
+      {"path": "D:\\Studio\\PreviewCache", "before_bytes": 6442450944, "after_bytes": 12884901888, "delta_bytes": 6442450944},
+      {"path": "C:\\Users\\Demo\\Downloads", "before_bytes": 21474836480, "after_bytes": 25769803776, "delta_bytes": 4294967296},
+      {"path": "C:\\Data\\Mail", "before_bytes": 18253611008, "after_bytes": 19327352832, "delta_bytes": 1073741824},
+      {"path": "C:\\Apps\\Browser\\Code Cache", "before_bytes": 1073741824, "after_bytes": 1610612736, "delta_bytes": 536870912}
+    ]
+  },
+  "inspection": {
+    "big": {"files": [
+      {"path": "D:\\Projects\\Exports\\film-final.mp4", "bytes": 10737418240},
+      {"path": "D:\\Projects\\Footage\\camera-a.mov", "bytes": 7516192768},
+      {"path": "C:\\Users\\Demo\\Downloads\\editor.zip", "bytes": 4831838208}
+    ]},
+    "types": {"types": [
+      {"ext": ".mov", "bytes": 171798691840, "count": 142},
+      {"ext": ".mp4", "bytes": 45097156608, "count": 15},
+      {"ext": ".zip", "bytes": 17179869184, "count": 28}
+    ]}
+  },
+  "summary": {
+    "overview": "项目导出增长最多。原始素材需保留，预览缓存可通过应用管理。",
+    "priority": ["先保存工程并关闭剪辑软件，再复查预览缓存。", "按项目核对导出文件的归档状态。"],
+    "long_term": ["为预览缓存设置容量上限。", "定期整理交付文件，保留经过校验的归档。"]
+  }
+}

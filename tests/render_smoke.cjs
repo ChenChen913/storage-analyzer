@@ -22,14 +22,17 @@ function el(id) {
       querySelector() { return el('q'); },
       querySelectorAll() { return []; },
       closest() { return el('c'); },
-      dataset: {},
+      dataset: {}, value: '', addEventListener() {}, setAttribute() {}, showModal() {},
+      getBoundingClientRect() { return {top: 0, bottom: 0}; },
     };
   }
   return els[id];
 }
 
 const sandbox = {
+  addEventListener() {}, location: {hash: ''},
   document: {
+    documentElement: {dataset: {}, outerHTML: html},
     getElementById: id => el(id),
     addEventListener() {},
     querySelectorAll() { return []; },
@@ -49,8 +52,32 @@ const sandbox = {
 sandbox.window = sandbox;
 sandbox.globalThis = sandbox;
 
+el('analysis').textContent = dataJson;
 vm.createContext(sandbox);
 vm.runInContext(code, sandbox, { filename: 'report_template.js' });
+
+if (html.includes('name="storage-report" content="v4"')) {
+  const assert = require('node:assert/strict');
+  const run = js => vm.runInContext(js, sandbox);
+  for (const tier of ['绿灯区','黄灯区','红灯区']) assert.ok(el('zones').innerHTML.includes(tier));
+  assert.ok(el('rows').innerHTML.includes('Chrome'));
+  run("showPanel('ledger')");
+  assert.ok(el('panel').innerHTML.includes('卷可用空间净变化'));
+  run("showEntry(0)");
+  assert.ok(el('panel').innerHTML.includes('执行可信度'));
+  for (const [build, gen] of [['6.1.7601','7'],['6.2.9200','8'],['6.3.9600','8.1'],
+                              ['10.0.19045','10'],['10.0.26100','11']]) {
+    sandbox.build = build;
+    assert.ok(run("identifyOS({os:'Windows',build},{}).os").startsWith('Windows '+gen));
+  }
+  assert.ok(run("deviceOf({system:{os:'macOS 15',model_identifier:'Mac14,2'}}).title").includes('MacBook Air'));
+  assert.equal(run("deviceOf({system:{os:'Ubuntu 24.04'}}).platform"), 'ubuntu');
+  run("render({...data,green:[],yellow:[],red:[],system:{}})");
+  assert.equal(el('count').textContent, 0);
+  assert.ok(!el('empty').hidden);
+  console.log('RENDER_OK V4');
+  process.exit(0);
+}
 
 const out = el('app').innerHTML || '';
 const required = ['空间账本', '时间基准', '执行状态'];

@@ -13,7 +13,9 @@ SCRIPTS = Path(__file__).resolve().parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import build_report
+from build_report import read_json as read_object
 import contracts
+import inspector
 import inventory
 import registry
 import report_model
@@ -21,14 +23,6 @@ import rules
 import statefile
 
 TIME = "%Y-%m-%d %H:%M:%S"
-
-
-def read_object(path):
-    with open(path, encoding="utf-8-sig") as f:
-        data = json.load(f)
-    if not isinstance(data, dict):
-        raise ValueError(f"{path} 应为 JSON 对象")
-    return data
 
 
 def validate(data):
@@ -73,8 +67,8 @@ def live_scan(drives):
     return scan
 
 
-def read_inventory(entries, base, coverage, warnings):
-    direct, sources, seen = {}, [], set()
+def checked_rows(entries, base, coverage, warnings, direct, sources):
+    seen = set()
     total = 0
     for i, desc in enumerate(entries):
         key = f"file_inventory.csv[{i}]"
@@ -104,6 +98,7 @@ def read_inventory(entries, base, coverage, warnings):
                 raise ValueError(f"{key} 请使用完整文件路径")
             direct[directory] = direct.get(directory, 0) + size
             rows += 1
+            yield filename, size
         if not rows or desc.get("rows", rows) != rows:
             raise ValueError(f"{key}.rows 与有效行数 {rows} 不符，请重新扫描")
         if stats["malformed"]:
@@ -125,7 +120,13 @@ def read_inventory(entries, base, coverage, warnings):
     if coverage.get("files_scanned", total) != total:
         raise ValueError("coverage.files_scanned 与清单合计不符，请核对多盘输入")
     coverage["files_scanned"] = total
-    return inventory.build_tree(direct), sources
+
+
+def read_inventory(entries, base, coverage, warnings):
+    direct, sources = {}, []
+    rows = checked_rows(entries, base, coverage, warnings, direct, sources)
+    inspection = inspector.summarize(rows, offline=True)
+    return inventory.build_tree(direct), sources, inspection
 
 
 def scan_groups(groups):
@@ -152,7 +153,7 @@ def draft(scan, base, warnings):
     if not isinstance(entries, list):
         raise ValueError("file_inventory.csv 应为数组")
     if entries:
-        sizes, sources = read_inventory(entries, base, coverage, warnings)
+        sizes, sources, inspection = read_inventory(entries, base, coverage, warnings)
     else:
         sizes, sources = scan_groups(scan.get("groups", {})), []
         coverage.update(complete=False, partial=True)
@@ -192,6 +193,7 @@ def draft(scan, base, warnings):
         "scan_started_at": scan.get("scan_started_at", ""), "scan_finished_at": when,
         "system": scan.get("system") or {}, "scan_seconds": scan.get("scan_seconds"),
         "coverage": coverage, "green": [], "red": [], "yellow": rows,
+        **({"inspection": inspection, "inspection_time": report_model.now_str()} if entries else {}),
         "summary": {"overview": "规则命中目录及最多 30 个其他叶目录。所有条目均待人工复核。"},
     }, sources
 
@@ -247,9 +249,14 @@ def run(args):
         validate(data)
     else:
         base = Path.cwd()
+        if args.local_device and not args.csv:
+            raise ValueError("--local-device 仅用于本机导出的 --csv 清单")
         if args.csv:
             scan = {"file_inventory": {"csv": [{"path": p} for p in args.csv]},
                     "coverage": {"method": "csv", "partial": True}}
+            if args.local_device:
+                import device_info
+                scan["system"] = device_info.enrich({})
         elif args.scan:
             scan = read_object(args.scan)
             base = Path(args.scan).resolve().parent
@@ -257,6 +264,7 @@ def run(args):
             scan = live_scan(args.drives)
         data, sources = draft(scan, base, warnings)
         validate(data)
+    build_report.attach_inspection(data, args.inspection, sources)
     if args.previous or args.registry:
         previous = read_object(args.previous) if args.previous else {}
         if args.previous:
@@ -266,20 +274,7 @@ def run(args):
             raise ValueError("registry.version 不支持，请保留原档案")
         data["comparison"] = history_comparison(data, previous, registry.normalize_reg(reg))
     probe = read_object(args.probe) if args.probe else None
-    if probe is not None:
-        if probe.get("scan_id") and probe["scan_id"] != data.get("scan_id"):
-            raise ValueError("probe.scan_id 与本轮不符，请重新探测")
-        if not isinstance(probe.get("assessments"), list):
-            raise ValueError("probe.assessments 应为数组")
-        data["notices"] = [msg for msg in data.get("notices", []) if not msg.startswith("未提供探测")]
-        for tier in report_model.SECTIONS:
-            for item in data.get(tier, []):
-                if item.get("exec_status") != "user_keep":
-                    for key in ("exec_status", "exec_confidence", "exec_caveats",
-                                "blocking_processes", "permission_status", "needs_close_app",
-                                "needs_reboot", "recommended_action"):
-                        item.pop(key, None)
-    elif not (data.get("times") or {}).get("probe_assessed_at"):
+    if probe is None and not (data.get("times") or {}).get("probe_assessed_at"):
         warnings.append("未提供探测，缺少证据的执行状态显示未知")
     data, notes = report_model.normalize(data, probe=probe)
     warnings.extend(notes)
@@ -290,8 +285,9 @@ def run(args):
     files = {name: str(out / name) for name in ("analysis.json", "report.html", "manifest.json")}
     if any(Path(path).exists() for path in files.values()):
         raise ValueError("输出文件已存在，请指定新的 --out-dir 以保留历史")
+    html = build_report.static_html(data, args.template)
     statefile.save_json(files["analysis.json"], data)
-    Path(files["report.html"]).write_text(build_report.static_html(data), encoding="utf-8")
+    Path(files["report.html"]).write_text(html, encoding="utf-8")
     statefile.save_json(files["manifest.json"], {
         "version": 1, "scan_id": data.get("scan_id"), "inputs": vars(args),
         "sources": sources, "outputs": files, "warnings": data["notices"],
@@ -310,9 +306,12 @@ def main():
     source.add_argument("--live", action="store_true", help="调用平台默认扫描")
     source.add_argument("--scan", help="已有扫描 JSON")
     source.add_argument("--csv", nargs="+", help="无表头清单，覆盖标记为未知")
+    analyze.add_argument("--local-device", action="store_true",
+                         help="仅当 CSV 来自本机时，采集当前设备与存储卷信息")
     report = sub.add_parser("report")
     report.add_argument("--analysis", required=True)
     for p in (analyze, report):
+        build_report.add_options(p)
         p.add_argument("--out-dir")
         p.add_argument("--probe")
         p.add_argument("--previous", help="上一轮 analysis.json")

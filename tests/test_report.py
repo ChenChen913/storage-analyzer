@@ -351,21 +351,28 @@ class ReportRenderTests(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def _build(self):
+    def _build(self, *options):
         src = os.path.join(self.tmp, "analysis.json")
         out = os.path.join(self.tmp, "report.html")
         with open(src, "w", encoding="utf-8") as f:
             json.dump(sample_analysis(), f, ensure_ascii=False)
         r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "build_report.py"),
-                            src, out, "--no-history"],
+                            src, out, "--no-history", *options],
                            capture_output=True, text=True, encoding="utf-8",
                            env=dict(os.environ, PYTHONIOENCODING="utf-8"))
         self.assertEqual(r.returncode, 0, r.stderr)
         with open(out, encoding="utf-8") as f:
             return f.read()
 
-    def test_build_report_emits_new_blocks(self):
+    def test_default_standalone_v4(self):
         html = self._build()
+        self.assertIn('name="storage-report" content="v4"', html)
+        for marker in ("__REPORT_DATA__", "__DELETE_CONFIG__", "buildGallery", "localDevice",
+                       "模拟", "grant_endpoint", "data-classic="):
+            self.assertNotIn(marker, html)
+
+    def test_build_report_emits_new_blocks(self):
+        html = self._build("--template", "classic")
         self.assertIn("空间账本", html)
         self.assertIn("扫描覆盖", html)
         self.assertIn("时间基准", html)
@@ -374,7 +381,7 @@ class ReportRenderTests(unittest.TestCase):
         self.assertNotIn("__REPORT_DATA__", html)
 
     def test_static_report_has_no_delete_config(self):
-        html = self._build()
+        html = self._build("--template", "classic")
         self.assertIn("const DELETE = null;", html)
 
     @unittest.skipUnless(NODE, "需要 node 才能在 DOM 桩上跑模板脚本")
@@ -383,11 +390,13 @@ class ReportRenderTests(unittest.TestCase):
         data_path = os.path.join(self.tmp, "data.json")
         with open(data_path, "w", encoding="utf-8") as f:
             f.write(json_for_script(data))
-        r = subprocess.run([NODE, os.path.join(ROOT, "tests", "render_smoke.cjs"),
-                            TEMPLATE, data_path],
-                           capture_output=True, text=True, encoding="utf-8")
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("RENDER_OK", r.stdout)
+        for template in (TEMPLATE, os.path.join(ROOT, "assets", "report_v4.html")):
+            with self.subTest(template=template):
+                r = subprocess.run([NODE, os.path.join(ROOT, "tests", "render_smoke.cjs"),
+                                    template, data_path],
+                                   capture_output=True, text=True, encoding="utf-8")
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("RENDER_OK", r.stdout)
 
 
 if __name__ == "__main__":

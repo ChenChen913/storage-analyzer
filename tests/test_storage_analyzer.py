@@ -503,8 +503,23 @@ class ServerHttpTests(unittest.TestCase):
             f.write("x")
         return p
 
+    def test_v4_is_default_and_has_no_action_token(self):
+        for route in ("/", "/index.html", "/v4"):
+            code, body = self.get(route)
+            self.assertEqual(code, 200)
+            self.assertIn('data-classic="/classic"', body)
+            self.assertIn('name="storage-report" content="v4"', body)
+            self.assertNotIn(server.TOKEN, body)
+            self.assertNotIn("grant_endpoint", body)
+        self.httpd.report_template = "classic"
+        try:
+            self.assertIn(server.TOKEN, self.get()[1])
+            self.assertNotIn(server.TOKEN, self.get("/v4")[1])
+        finally:
+            del self.httpd.report_template
+
     def test_get_renders_token_and_rm_flag(self):
-        code, body = self.get()
+        code, body = self.get("/classic")
         self.assertEqual(code, 200)
         self.assertIn(server.TOKEN, body)
         self.assertIn('"allow_rm": false', body)

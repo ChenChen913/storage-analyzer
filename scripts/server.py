@@ -2,7 +2,7 @@
 r"""Serve the storage report with a guarded action API (Windows + macOS).
 
 Starts on 127.0.0.1 + a random port + a random per-session token, serves the
-interactive report, and exposes POST /action (trash / rm / open) and
+read-only V4 report at /v4, the original controls at /classic, and POST /action (trash / rm / open) and
 POST /grant (explicit per-path authorization for permanent delete).
 
 Usage:
@@ -48,12 +48,13 @@ import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import build_report
 from report_util import json_for_script
 import safety
 import statefile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-TEMPLATE = os.path.join(HERE, "..", "assets", "report_template.html")
+TEMPLATE = build_report.TEMPLATES["classic"]
 STATE_DIR = os.environ.get("STORAGE_ANALYZER_STATE") or os.path.join(HERE, "..", "state")
 AUDIT_FILE = os.path.join(STATE_DIR, "audit.jsonl")
 SERVER_FILE = os.path.join(STATE_DIR, "server.json")
@@ -205,10 +206,9 @@ def build_allowlists(data):
     return rm_allow, trash_allow, open_allow
 
 
-def load(src, scan_path="", env_path="", probe_path=""):
+def load(src, scan_path="", env_path="", probe_path="", inspection_path=""):
     global REPORT_FP
-    with open(src, encoding="utf-8") as f:
-        data = json.load(f)
+    data = build_report.read_json(src)
     try:
         import history
         stats = history.annotate(data)
@@ -216,16 +216,7 @@ def load(src, scan_path="", env_path="", probe_path=""):
               f"| 活跃度 {stats['activity']} | 档案命中 {stats['known']}")
     except Exception as e:
         print(f"增量标注跳过: {e}", file=sys.stderr)
-    try:
-        # 与静态报告走同一条归一化路径：双维度 + 空间账本 + 时间基准
-        import report_model
-        data, warnings = report_model.normalize(
-            data, report_model._load(scan_path), report_model._load(env_path),
-            report_model._load(probe_path))
-        for w in warnings:
-            print(f"归一化警告: {w}", file=sys.stderr)
-    except Exception as e:
-        print(f"归一化失败（报告将缺少空间账本与时间基准）: {e}", file=sys.stderr)
+    data = build_report.prepare_data(data, scan_path, env_path, probe_path, inspection_path)
     with open(TEMPLATE, encoding="utf-8") as f:
         tpl = f.read()
     rm_allow, trash_allow, open_allow = build_allowlists(data)
@@ -523,12 +514,16 @@ class Handler(BaseHTTPRequestHandler):
         b = body.encode("utf-8") if isinstance(body, str) else body
         self.send_response(code)
         self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(b)))
         self.end_headers()
         self.wfile.write(b)
 
     def do_GET(self):
-        if self.path in ("/", "/index.html"):
+        home = self.path in ("/", "/index.html")
+        if self.path == "/v4" or (home and getattr(self.server, "report_template", "v4") == "v4"):
+            self._send(200, build_report.static_html(DATA, service=True), "text/html; charset=utf-8")
+        elif home or self.path == "/classic":
             blob = json_for_script(DATA)
             cfg = json.dumps({"token": TOKEN, "endpoint": "/action",
                               "grant_endpoint": "/grant",
@@ -537,7 +532,7 @@ class Handler(BaseHTTPRequestHandler):
                               "confirm_phrase": CONFIRM_PHRASE,
                               "grant_ttl": GRANT_TTL,
                               "report_fp": REPORT_FP})
-            html = TPL.replace("__REPORT_DATA__", blob).replace("__DELETE_CONFIG__", cfg)
+            html = TPL.replace("__DELETE_CONFIG__", cfg).replace("__REPORT_DATA__", blob)
             self._send(200, html, "text/html; charset=utf-8")
         elif self.path == "/status":
             self._send(200, json.dumps(session_status(), ensure_ascii=False))
@@ -623,14 +618,16 @@ def build_parser():
     ap.add_argument("--port", type=int, default=0, help="监听端口，默认随机")
     ap.add_argument("--status", action="store_true",
                     help="只打印上一次服务会话状态后退出，不启动服务")
-    ap.add_argument("--scan", default="", help="scan.py 的 JSON（取 scan_id 与起止时间）")
+    ap.add_argument("--scan", default="", help="扫描 JSON（源设备、磁盘、覆盖范围与时间）")
     ap.add_argument("--env", default="", help="environment.py 的 JSON（体检时间与状态）")
     ap.add_argument("--probe", default="", help="probe.py 的 JSON（执行状态探测结果）")
+    build_report.add_options(ap)
     return ap
 
 
 def main():
-    args = build_parser().parse_args()
+    parser = build_parser()
+    args = parser.parse_args()
 
     global DATA, TPL, RM_ALLOW, TRASH_ALLOW, OPEN_ALLOW, ALLOW_RM, READ_ONLY
     global ROOTS, GRANTS, GRANT_TTL, REPORT_FP
@@ -644,8 +641,11 @@ def main():
               file=sys.stderr)
         sys.exit(2)
 
-    DATA, TPL, RM_ALLOW, TRASH_ALLOW, OPEN_ALLOW = load(
-        args.src, scan_path=args.scan, env_path=args.env, probe_path=args.probe)
+    try:
+        DATA, TPL, RM_ALLOW, TRASH_ALLOW, OPEN_ALLOW = load(
+            args.src, args.scan, args.env, args.probe, args.inspection)
+    except (OSError, ValueError, TypeError) as exc:
+        parser.error(str(exc))
     ALLOW_RM = bool(args.allow_rm)
     READ_ONLY = bool(args.read_only)
     GRANT_TTL = float(args.grant_ttl)
@@ -666,12 +666,12 @@ def main():
     ROOTS = list(dict.fromkeys(roots))
 
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    srv.report_template = args.template
     port = srv.server_address[1]
     url = "http://127.0.0.1:%d/" % port
     trash_word = "回收站" if sys.platform.startswith("win") else "废纸篓"
     print("报告服务已启动：" + url)
-    print("绿灯可删 %d 项 | 黄灯可移%s/打开文件夹 %d 项 | 页面上点"
-          % (len(RM_ALLOW), trash_word, len(TRASH_ALLOW) - len(RM_ALLOW)))
+    print("交互报告 " + url + "v4 | 经典版文件操作 " + url + "classic")
     if READ_ONLY:
         print("权限级别：L0 只读（--read-only）。不接受任何删除。")
     else:

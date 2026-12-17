@@ -32,7 +32,13 @@ class WorkflowTests(unittest.TestCase):
             self.assertNotIn("Traceback", r.stderr)
             return r.stderr
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("const DELETE = null;", (out / "report.html").read_text(encoding="utf-8"))
+        page = (out / "report.html").read_text(encoding="utf-8")
+        if "classic" in args:
+            self.assertIn("const DELETE = null;", page)
+        else:
+            self.assertIn('name="storage-report" content="v4"', page)
+            self.assertNotIn('data-classic=', page)
+            self.assertNotIn('grant_endpoint', page)
         self.assertEqual(cli.read_object(out / "manifest.json")["version"], 1)
         return cli.read_object(out / "analysis.json")
 
@@ -54,6 +60,19 @@ class WorkflowTests(unittest.TestCase):
                        self.invoke("report", "report", "--analysis", self.tmp / "b/analysis.json")):
             self.assertEqual(data["ledger"], second["ledger"])
         self.assertIn("已存在", self.invoke("b", *args, ok=False))
+
+    def test_offline_insights_and_classic_fallback(self):
+        data = self.invoke("offline", "analyze", "--csv", EXAMPLES / "round2.csv")
+        self.assertEqual(data["system"], {})
+        profile = data["inspection"]
+        self.assertEqual(profile["types"]["total_files"], data["coverage"]["files_scanned"])
+        self.assertTrue(profile["big"]["files"])
+        self.assertTrue(profile["apps"]["apps"])
+        classic = self.invoke("classic", "report", "--template", "classic",
+                              "--analysis", self.tmp / "offline/analysis.json")
+        self.assertEqual(classic["ledger"], data["ledger"])
+        self.assertIn("--local-device", self.invoke("wrong", "analyze", "--scan",
+                                                   EXAMPLES / "round1.json", "--local-device", ok=False))
 
     def test_partial_scope_and_missing_paths(self):
         d = self.invoke("a", "analyze", "--csv", EXAMPLES / "round2.csv")

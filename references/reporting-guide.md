@@ -1,111 +1,40 @@
 # 报告生成指南
 
-> 本文件是 SKILL.md Step 3 的展开说明。只在写 analysis JSON、启动报告服务或排查网页渲染问题时阅读。
+[SKILL.md](../SKILL.md) 的 Step 3 使用第四版交互报告。正式报告仅填入本轮数据。旧报告、原始扫描与归一化后的分析分别按下面的入口处理。
 
-## 目录
+## 选择入口
 
-- 分析 JSON 与历史标记
-- 一键删除模式与安全模型
-- Windows 服务启动流程
-- 静态报告（仅用户明确要求时）
-- 报告结构与排版字段
-- 排障
-- 长期优化建议素材
+| 任务 | 命令 | 结果 |
+|---|---|---|
+| 从扫描生成只读草稿 | `python storage_analyzer.py analyze --scan scan.json` | 生成 `analysis.json`、`manifest.json` 与 `report.html`，所有候选先标黄灯 |
+| 复核后重新生成 | `python storage_analyzer.py report --analysis analysis.json` | 写入新目录，保留原文件 |
+| 独立离线交付 | `python scripts/build_report.py analysis.json report.html --scan scan.json` | 单个可交互 HTML，可加 `--no-history` 跳过本机档案 |
+| 完整 Skill 服务 | `python scripts/server.py analysis.json --scan scan.json` | 只监听本机，在随机端口打开第四版 |
+| 沿用经典版 | 给上述任一命令追加 `--template classic` | 仍使用 `assets/report_template.html` |
 
-## 分析 JSON 与历史标记
+默认模板是 `assets/report_v4.html`。模板包含数据占位符，请打开生成的文件或服务网址。两个版本共用 [报告数据契约](report-data-contract.md) 和 `report_model.normalize`。
 
-把分析结果写成 analysis JSON（schema 见 `scripts/build_report.py` 顶部注释）。字段名和结构必须严格对照 schema——`green`/`yellow`/`red` 是顶层数组（不是嵌套在 `tiers` 下），字段名用 `size_estimate`/`kill_processes`/`commands`/`content_profile`/`why_manual`/`disposal`/`why_keep`/`indirect_release` 等，不要自己发明。模板是 `assets/report_template.html`，所有报告都走它渲染；不存在“模板不对”，只有“JSON 格式不匹配”。
+## 携带同一轮的数据
 
-报告会自动读取 `state/last_diff.json` 和 `state/registry.json`，给每项补「新发现 / 删后复发」标记和「最后活动」时间（没有标记的就是上轮已存在）。所以**必须先跑 `registry.py diff` 再生成报告**；静态模式可用 `--no-history` 关闭。
+1. 保留扫描编号、起止时间、`system` 与 `coverage`。`green`、`yellow`、`red` 是顶层数组，逐项记录 `name`、`path`、`size_bytes`、时间、证据和执行状态。红灯不计入候选。复核不充分的项目保留在黄灯区。
+2. 有 CSV 时，`analyze` 在读取清单的同时汇总文件类型、大文件、应用、个人资料和缓存。已有 `inspector.py all` 结果可用 `--inspection inspect.json` 传入。对照原清单核实来源，文件大小和修改时间一致也无法单独证明来源。没有该结果时省略参数。
+3. 服务或独立生成器按需传 `--env env.json`、`--probe probe.json`。`--scan` 会补入源设备、盘符、耗时和覆盖信息。跨机打开时保留原报告中的设备信息，禁止用当前电脑代填历史数据。
+4. Windows 运行本轮 `registry.py diff` 后，服务及独立生成器会读取本地档案，标注新发现、复发和最近活跃时间。跨机器处理时优先使用只读命令行，按需传入 `--previous` 和 `--registry`。只有两轮扫描范围和时间可比时才展示增量。
+5. 没有完整清单的 macOS 报告可只用 `du` 分组。Linux 支持离线导入。仅对本机导出的 CSV 使用 `--local-device`，当前卷容量可能与清单采集时间不同。
 
-**🟢 项必须带 `trash_paths`**（具体可删的绝对路径数组，区别于人类可读的 `path` 展示字段）——这是网页删除按钮的前提，漏了按钮就不出现。Windows 路径用反斜杠，默认允许根是 `%USERPROFILE%` 与 `Program Files`；其他盘的路径需要启动服务时加 `--allow-root "D:\"`。
+## 使用和交付
 
-## 一键删除模式与安全模型
+- 服务首页 `/` 与 `/index.html` 默认展示第四版。`/v4`、`/classic` 是固定入口。单击「文件操作」进入同一份分析的经典版，浏览器返回键可回到第四版。服务页禁用导入其他报告，避免操作对象和已显示的内容不一致。
+- 离线报告支持导入带 `ledger` 的 `analysis.json`。导出 HTML 保存当前整份报告，不附带服务地址和令牌。导出 CSV 仅保留筛选结果。分享前检查路径、设备型号、历史说明、命令和文件名。
+- 磁盘详情中核对挂载位置、容量与文件系统。共享卷或未知容量避免合计。切换磁盘时目录、排行和分区同步筛选，只有全机统计的空间构成会注明范围。
+- 绿灯表示已判定可再生。还需结合占用、权限、待重启、数据时效和用户保留决定。黄灯需逐项核对，红灯请勿手动删除。`summary.overview`、`priority` 和 `long_term` 分别提供摘要、处理顺序和长期建议。
+- 「空间账本」显示互斥的执行状态统计与复扫结果。只有 `verified_by_rescan` 才能给出实际测量值。路径逻辑大小、磁盘分配估算和卷可用空间变化应分别查看。「扫描信息」可查覆盖、时间和警告，未读取区域保持未知。
 
-默认用 `server.py` 打开报告，因为这个 skill 的核心价值就是网页上能直接清理。
+## 文件操作与排障
 
-**Windows：**
+仅经典版服务页提供文件操作。`--read-only` 允许打开目录，禁止删除。默认允许将已核实的 `trash_paths` 移入回收站或废纸篓。永久删除默认关闭，即使显式开启也需要逐路径授权。根目录、保护路径与授权条件见 [安全模型](security-model.md)。操作前按 Step 3.5 记录基线。
 
-```cmd
-python scripts\server.py %TEMP%\storage_analysis.json --scan %TEMP%\storage_scan.json --env %TEMP%\storage_env.json --probe %TEMP%\probe.json
-```
-
-**macOS：**
-
-```bash
-python3 scripts/server.py /tmp/storage_analysis.json
-```
-
-`server.py` 起在 127.0.0.1 + 随机端口 + 随机 token，自动用默认浏览器打开。Ctrl+C 停。
-
-🟢 项默认给「移到回收站/废纸篓」(可逆)；只有用 `--allow-rm` 启动、并在网页输入确认短语逐路径授权后，才出现「永久删除」。🟡 项给「在资源管理器/访达打开」+（有安全子路径时）「移到回收站/废纸篓」。
-
-**安全模型（0.4.0）**：`rm` 只允许绿灯 `trash_paths`，默认**关闭**，开启后仍需逐路径 grant（绑定报告指纹、精确路径、TTL、单次有效，进程内存态）；`trash` 允许绿灯+黄灯 `trash_paths`（黄灯永远不能 rm）；`open` 允许上述全部 + 黄灯真实 `path`。所有请求做 token + Host 校验 + 允许根校验（默认 `$HOME` 与 `Program Files`，其他盘用 `--allow-root`），**高危路径即使在白名单里也拒绝**。细则见 [security-model.md](security-model.md)。
-
-**报告字段（0.4.0）**：`report_model.py` 会补齐每项的 `size_bytes/is_estimate/source/confidence/measured_at/exec_status/exec_confidence/permission_status/blocking_processes/needs_close_app/needs_reboot/exec_caveats/recommended_action`，并生成 `ledger`（互斥分桶）与 `times`（七类时间）。字段含义见 [report-data-contract.md](report-data-contract.md)。
-
-**服务状态与多报告并存的规则**：
-
-- 服务退出后网页按钮与全部授权立即失效；`--status` 可查上次会话是否还活着。
-- 同一时间只让一个服务实例处理一份报告，避免「旧页面点删除、删的是新报告路径」。
-- 报告 JSON 改动后必须重启服务（报告指纹变了，旧授权自动失效）。
-
-## Windows 服务启动流程
-
-即使加了 `-u` 去缓冲，agent 的 `terminal(background=true)` 模式下 `server.py` 的 stdout 可能完全不显示（实测 git-bash + Python 3.11）。
-
-- **常规做法**：先在前台运行一次抓 URL（`timeout=15` 即可，server 启动后 1-2 秒就打印 URL），然后用 `background=true` 重新运行 `server.py`（会分配新端口），拿到新 URL 后 `browser_navigate` 打开。需要固定端口时用 `--port 50500`；不加参数则每次重启端口都是新的。
-- **更省事的做法**：`execute_code` 里 `subprocess.Popen([py,"-u",server.py,json], stdout=log, creationflags=DETACHED_PROCESS|CREATE_NEW_PROCESS_GROUP)`，sleep 5 读日志拿 URL；日志出现「绿灯可删 N 项」即证明 JSON 被正确解析。换报告先 `taskkill /F /PID <旧pid>`。
-- **验证渲染**：`curl http://127.0.0.1:<port>/` 返回 200 + 完整 HTML 即通过（GET / 无需 token）。`browser_navigate` 缺 playwright 内核时，用系统 Chrome 无头截图兜底：
-  `"/c/Program Files/Google/Chrome/Application/chrome.exe" --headless=new --disable-gpu --hide-scrollbars --window-size=1500,3000 --screenshot=out.png http://127.0.0.1:PORT/`
-
-## 静态报告（仅用户明确要求时）
-
-仅当用户明确只想要一份可分享/留存的只读文件时，才用静态模式：
-
-**Windows：**
-
-```cmd
-python scripts\build_report.py %TEMP%\storage_analysis.json %USERPROFILE%\Desktop\storage-report.html
-start %USERPROFILE%\Desktop\storage-report.html
-```
-
-**macOS：**
-
-```bash
-python3 scripts/build_report.py /tmp/storage_analysis.json ~/Desktop/storage-report.html && open ~/Desktop/storage-report.html
-```
-
-## 报告结构与排版字段
-
-报告阅读流（固定顺序）：磁盘总览卡片（容量 + 进度条 + 三色容量 pills + 系统信息）→ 时间基准 → 空间账本（互斥分桶）→ 占用排行 Top5 → 执行建议 → 🟢🟡🔴 三级可折叠卡片（每项带执行状态徽标）→ 清理后实际释放 → 长期优化建议。即“现状 → 时间与口径 → 诊断 → 处方 → 操作 → 验证 → 预防”。
-
-- `summary.overview` 写成一句话洞察（直接说最大占用是什么、能释放多少），不要重复总/已用/可用数字——那些已在卡片大数字里显示。
-- 磁盘进度条的彩色段是**尚未执行的候选量**（估算），不是已释放空间；模板在条下自动加 `bar-note` 说明。绿/橙/红仍按 `tier_stats` 分段，蓝为系统及其他余量，灰为可用。
-- `summary.tier_stats` 的 green / yellow / red 三个值都要以可解析的 GB 数字开头（如 "约 27.8 GB"），脚本从中取数算分段。
-- **空间账本**（`ledger`）是另一套口径：六个执行状态互斥分桶 + 候选总量 + 红档单列 + 「清理后实际释放」。它回答「现在能试多少」，进度条回答「多少东西还没处理」，两者不要互相替代。
-- **扫描覆盖**（`ledger.coverage`）必须和候选账本分开显示：`complete` / `limited` / `partial` / `suspect` / `unknown`、数据源、已读文件数、是否管理员模式。未读取区域只能写「未知」，不能写 0，也不能算进候选可释放；`permission_blocked` 只代表候选路径权限，不代表整盘盲区。
-- **时间基准**（`times`）逐项显示扫描 / 体检 / 探测 / 报告生成 / 清理 / 复扫时间；缺哪项就不显示哪项，不用别的时间补。
-- **多盘统计**：`tier_stats` 只填系统盘的量（否则进度条分段会超过 C 盘已用，视觉错乱）；非系统盘的 🟡/🔴 分析写进 `summary.priority` 文本，绿灯可保留跨盘卡片并标注「（D 盘）」。
-
-## 排障
-
-**网页上没有删除/移回收站按钮** = 要么开的是静态报告（改用 `server.py`），要么 🟢 项漏了 `trash_paths`，要么路径不在允许根内（`--allow-root`）。执行状态是 `in_use` / `permission_blocked` / `pending_restart` 时按钮仍在，卡片会显示原因与占用进程，执行时以实际结果为准（失败会逐项返回，不降级）。
-
-## 长期优化建议素材
-
-写进报告 `summary.long_term`。
-
-**Windows 优先：**
-
-- 设置 > 系统 > 存储 > 存储感知（自动清 Temp 和回收站）
-- `cleanmgr`（磁盘清理）→ 扩展磁盘清理 → 勾选 Windows 更新清理
-- `DISM /Online /Cleanup-Image /StartComponentCleanup`（清 WinSxS 组件存储，需管理员）
-- 定期整理下载文件夹；卸载不用的大型游戏/软件
-- 可视化工具：SpaceSniffer、WizTree（Windows 免费磁盘分析，极快）
-
-**macOS：**
-
-- 定期清理：`brew cleanup`、Xcode DerivedData、浏览器缓存
-- 可视化工具：DaisyDisk、GrandPerspective、OmniDiskSweeper
-- 大文件归档到外置盘 / iCloud / NAS；macOS「系统设置 > 通用 > 储存空间」的优化选项
+- 看不到文件操作时，确认正在访问本轮 `server.py` 网址。经典版还需检查 `trash_paths`、服务权限和允许根目录。禁止为显示按钮而补造路径或绕过校验。
+- 用 `python scripts/server.py --status` 检查上次会话。服务打印地址后打开网页，核对扫描编号、卷数、目录和账本。用 Ctrl+C 停止对应服务。变更分析后重新启动，旧授权失效。
+- 页面为空时，检查 JSON 版本、顶层分区和字段类型。使用新版浏览器启用本地 JavaScript。缺少可比历史时自动改为占用排行，没有对应数据的栏目会隐藏。
+- 设备型号未记录时检查原始扫描的 `system.device`。无对应品牌图标时使用操作系统或通用设备图标，缺失的机型不猜测。

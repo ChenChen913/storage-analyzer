@@ -23,4 +23,13 @@
 - 扫描导出完整性校验、状态文件原子写与跨进程锁（含 Windows `os.replace` 重试）。
 - 自动化测试与基准（`tests/`、`tests/bench.py`、`docs_bench.md`）。
 
-macOS 分支保留上游实现，本仓库未复验。Linux 不支持。
+macOS 的 Finder 交互尚未人工复验。Linux 支持离线报告，暂不提供原生扫描。
+
+## 第四版报告资源
+
+`assets/report_v4.html` 内嵌 Simple Icons 16.41.0 的 SVG 路径（CC0）和独立绘制的 Windows 图标。品牌标志及商标归各自权利人所有，仅用于标识报告来源设备和操作系统。
+
+- Simple Icons https://github.com/simple-icons/simple-icons/tree/16.41.0
+- Apple 机型标识符 https://support.apple.com/en-us/102767
+- macOS 版本 https://support.apple.com/zh-cn/109033
+- Windows 版本 https://learn.microsoft.com/en-us/windows/win32/sysinfo/operating-system-version

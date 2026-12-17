@@ -22,7 +22,18 @@ python storage_analyzer.py analyze --scan examples/round2.json --previous state/
 
 打开 `state/demo2/report.html`。Code Cache 增长 712 MiB，GPUCache 再次增长，Archive 保留了用户的历史决定。搜索 `Cache` 可看到两项，筛选小计随之变化，全量合计保持不变。样例有固定的历史日期，过期提示符合预期。重复运行请换用新的输出目录。
 
-![脱敏样例中的容量、扫描范围和两轮增长对比](assets/report-preview.png)
+### 第四版交互报告
+
+命令行、独立生成器和本地服务默认使用第四版。点击磁盘切换范围，点击绿灯、黄灯、红灯分区筛选目录，展开明细查看判断依据和执行状态。导入 CSV 时同步汇总文件类型、大文件和应用占用。自动生成的草稿全部先列入黄灯，供人工复核。
+
+要体验下图的双盘报告，运行 `python storage_analyzer.py report --analysis examples/reviewed.json --out-dir state/reviewed`，打开 `state/reviewed/report.html`。这份独立样例使用虚构数据，未配置清理目标。
+
+![第四版双盘容量、增长排行和三色分区](assets/report-v4-preview.png)
+
+- 生成命令加 `--template classic` 即可切回[原版布局](assets/report-preview.png)。两个版本共用同一份空间账本。
+- 运行 `python scripts/server.py state/reviewed/analysis.json --read-only`，根路径和 `/v4` 打开第四版。右上角的「文件操作」通往经典版 `/classic`，权限仍由本地服务控制。
+- 导出的独立 HTML 保留整份报告，不含操作令牌。CSV 仅导出筛选结果。分享前请检查个人路径和设备信息。
+- 换电脑打开报告仍显示扫描时记录的设备。只有 CSV 来自当前电脑时，才给 `analyze --csv` 加 `--local-device` 读取本机设备及卷的当前信息。
 
 | 平台 | 原生扫描 | 离线报告 |
 |---|---|---|
@@ -125,7 +136,7 @@ flowchart LR
 ```text
 $ python scripts/server.py "%TEMP%\storage_analysis.json" --scan "%TEMP%\storage_scan.json"
 报告服务已启动：http://127.0.0.1:30228/
-绿灯可删 40 项 | 黄灯可移回收站/打开文件夹 15 项 | 页面上点
+交互报告 http://127.0.0.1:30228/v4 | 经典版文件操作 http://127.0.0.1:30228/classic
 权限级别：L1 移回收站（默认）。
 永久删除：关闭（默认）。需要时加 --allow-rm 启动并在网页逐路径授权。
 L3 永不删除：系统目录、用户文档/下载/桌面、应用数据库、登录态、凭据与源码仓库。
@@ -170,6 +181,8 @@ L3 永不删除：系统目录、用户文档/下载/桌面、应用数据库、
 | `--port` | `0` | 监听端口，0 表示随机 |
 | `--no-browser` | 关 | 启动后不自动打开浏览器 |
 | `--status` | — | 只打印上一次服务会话状态（pid / 端口 / 是否存活）后退出 |
+| `--template` | `v4` | 选择第四版 `v4` 或经典版 `classic` 作为首页 |
+| `--inspection` | 空 | 本轮 `inspector.py all` 的 JSON 输出 |
 | `--scan` / `--env` / `--probe` | 空 | 本轮扫描 / 体检 / 探测 JSON，用于报告的时间基准与执行状态 |
 
 其他脚本：
@@ -214,6 +227,7 @@ storage-analyzer/
 │   ├── drilldown.py      # 单目录下钻（Live / Inventory 双模式）
 │   ├── inventory.py      # CSV 解析、目录树、文件类型与应用画像
 │   ├── contracts.py      # 数据契约与互斥空间账本
+│   ├── device_info.py
 │   ├── report_model.py   # 报告归一化：双维度 + 账本 + 时间基准
 │   ├── build_report.py   # 把 analysis JSON 注入模板，生成静态报告
 │   ├── server.py         # 本地报告服务 + 四级权限删除 API
@@ -225,6 +239,7 @@ storage-analyzer/
 │   └── report_util.py    # 模板注入前的转义
 ├── references/           # 20 篇按场景拆分的参考文档
 ├── assets/
+│   ├── report_v4.html
 │   └── report_template.html
 ├── tests/                # 单元测试 + 渲染冒烟 + 基准脚本
 └── state/                # 运行时状态，已在 .gitignore 中忽略
@@ -266,7 +281,7 @@ CI 在 `.github/workflows/tests.yml`：Ubuntu + Windows + macOS 矩阵，Python 
 自动回退到 `os.scandir` 全盘遍历。能用，但百万文件级别要几十分钟。装了任一索引工具，单盘通常十几秒。
 
 **报告页上某些项没有「移到回收站」按钮？**
-该项没有 `trash_paths`，或者路径不在允许根目录内（跨盘要 `--allow-root "D:\"`）。执行状态是 `in_use` / `permission_blocked` / `pending_restart` 时按钮仍在，但卡片会显示占用进程或原因；点了失败会逐项报错，不会降级为更危险的操作。
+离线报告只读。在本地服务中先点「文件操作」。如果经典版也没有按钮，可能是该项没有 `trash_paths`，或者路径不在允许根目录内（跨盘要 `--allow-root "D:\"`）。执行状态是 `in_use` / `permission_blocked` / `pending_restart` 时按钮仍在，但卡片会显示占用进程或原因；点了失败会逐项报错，不会降级为更危险的操作。
 
 **点了「永久删除」提示 403 授权失败？**
 0.4.0 起永久删除默认关闭。要么启动时没加 `--allow-rm`，要么确认短语输错、授权过期（默认 600 秒）、报告改过（指纹变了），或者服务重启过（授权是内存态）。重新在网页上授权即可，不要绕过。
