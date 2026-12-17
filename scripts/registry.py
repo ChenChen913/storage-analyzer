@@ -98,6 +98,8 @@ def normalize_reg(reg):
     """旧版本/手工改坏的档案 -> 补齐缺省字段，保证后续 .get 安全"""
     if not isinstance(reg, dict):
         reg = {}
+    if reg.get("version", 1) != 1:
+        raise ValueError("不支持的 registry.version，保留原文件")
     for k, v in REG_DEFAULT.items():
         reg.setdefault(k, v.copy() if isinstance(v, dict) else v)
     if not isinstance(reg.get("dirs"), dict):
@@ -189,15 +191,15 @@ def cmd_baseline(args):
                 ent["mtime"] = mtime2(d)
         _append_sample(ent, sz, now, now_ts)
 
-    # 本轮没见到的 -> deleted
+    # 未观测也可能来自阈值或扫描范围变动，不能推断删除。
     for d, ent in reg["dirs"].items():
-        if d not in seen and not ent.get("deleted"):
-            ent["deleted"] = True
+        ent["unobserved"] = d not in seen
+        if ent["unobserved"]:
             n_gone += 1
 
     save_reg(reg)
     print(f"基线已更新: {REG_FILE}")
-    print(f"档案目录 {len(reg['dirs'])} 个 | 新增 {n_new} | 标记删除 {n_gone}")
+    print(f"档案目录 {len(reg['dirs'])} 个 | 新增 {n_new} | 未观测 {n_gone}")
 
 
 @reg_locked

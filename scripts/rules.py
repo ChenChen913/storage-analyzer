@@ -66,6 +66,20 @@ def dsize_from_files(files):
     return inventory.build_tree(direct), direct
 
 
+def directory_rule(path):
+    """Shared name evidence for the rules engine and read-only draft."""
+    base = inventory.base_of(path).lower()
+    if base in ("crashdumps", "minidump"):
+        return "crash_dumps"
+    if base in SAFE_CACHE_BASENAMES:
+        return "cache_family"
+    if base in BROAD_CACHE_BASENAMES:
+        return "broad_cache_name"
+    if base == "dumps":
+        return "ambiguous_dumps"
+    return ""
+
+
 def main():
     ap = argparse.ArgumentParser(description="清理规则引擎")
     ap.add_argument("--csv", nargs="+", default=None,
@@ -150,15 +164,15 @@ def main():
 
     # ===== 规则 3：崩溃转储目录 =====
     for d, sz in tree.items():
-        base = os.path.basename(d).lower()
-        if base in ("crashdumps", "minidump") and sz >= min_b:
+        rule = directory_rule(d)
+        if rule == "crash_dumps" and sz >= min_b:
             green_candidates.append({
                 "rule": "crash_dumps",
                 "path": d,
                 "size_bytes": sz,
                 "note": "程序崩溃转储，仅用于事后排查，删除无任何影响",
             })
-        elif base == "dumps" and sz >= min_b:
+        elif rule == "ambiguous_dumps" and sz >= min_b:
             review_candidates.append({
                 "rule": "ambiguous_dumps",
                 "path": d,
@@ -170,7 +184,7 @@ def main():
     for d, sz in tree.items():
         if sz < min_b:
             continue
-        base = os.path.basename(d).lower()
+        base = inventory.base_of(d).lower()
         if base in SAFE_CACHE_BASENAMES:
             cache_families.append({"path": d, "size_bytes": sz})
         elif base in BROAD_CACHE_BASENAMES:

@@ -205,6 +205,17 @@
     .stats{gap:16px}
     .stat .v{font-size:16px}
   }
+  .tools{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0}
+  .tools input,.tools select{font:inherit;color:var(--ink);font-size:14px;border:1px solid #ced6e2;
+    background:white;border-radius:8px;padding:9px 12px;max-width:100%}
+  .tools input{flex:1;min-width:160px}
+  .filter-summary{font-size:13px;color:#425571;line-height:1.8}
+  .item[hidden],.sec[hidden]{display:none}
+  .delta{color:#a75205;font-weight:600;white-space:nowrap}
+  .history-table td{padding:10px 12px}
+  .history-table .path{overflow-wrap:anywhere;white-space:normal}
+  .notices{margin:0 0 20px;border-left:3px solid #ffac39;background:#fff8eb;
+    padding:12px 16px;font-size:13px;color:#77460d;overflow-wrap:anywhere}
 </style>
 </head>
 <body>
@@ -369,7 +380,7 @@ function parseGB(str){
 function historyBadge(it){
   if(!it || !it.history) return '';
   const label = it.history==='new' ? '新发现'
-    : it.history==='resurrected' ? '删后复发' : '';
+    : it.history==='returned' ? '再次增长' : it.history==='resurrected' ? '删后复发' : '';
   return label ? `<span class="item-history ${esc(it.history)}">${label}</span>` : '';
 }
 
@@ -457,7 +468,7 @@ async function doBatch(btn, mode){
   const sec = btn.closest('.sec');
   const status = secActions.querySelector('.del-status');
   const wraps = [...sec.querySelectorAll('.item.green .del-actions')]
-    .filter(w => !w.closest('.item').classList.contains('cleaned'));
+    .filter(w => !w.closest('.item').hidden && !w.closest('.item').classList.contains('cleaned'));
   if(!wraps.length){ status.textContent='没有可清理的项了'; status.className='del-status sec-status'; return; }
   const allPaths=[]; let gb=0;
   wraps.forEach(w=>{
@@ -647,7 +658,7 @@ function redActions(it){
 }
 
 function pathCopyBtn(path){
-  return `<button class="path-copy" title="复制路径" onclick="navigator.clipboard.writeText(${JSON.stringify(path)}).then(()=>{this.textContent='✓';setTimeout(()=>this.textContent='复制路径',1200)})">复制路径</button>`;
+  return `<button class="path-copy" title="复制路径" onclick="navigator.clipboard.writeText(${esc(JSON.stringify(path||""))}).then(()=>{this.textContent='✓';setTimeout(()=>this.textContent='复制路径',1200)})">复制路径</button>`;
 }
 
 function card(tier,name,size,path,inner,it){
@@ -884,20 +895,94 @@ function execBlock(it){
     ${caveats}${result}</div>`;
 }
 
+const tiers = ['green','yellow','red'];
+function renderHistory() {
+  const h=DATA.comparison;
+  if(!h) return '';
+  const rows=h.rows.map(r=>`<tr>
+    <td class="path">${esc(r.path)} ${r.returned?'<b class="delta">再次增长</b>':''}</td>
+    <td>${fmtBytes(r.before_bytes)}</td><td>${fmtBytes(r.after_bytes)}</td>
+    <td class="${r.delta_bytes>0?'delta':''}">${r.delta_bytes>0?'+':''}${fmtBytes(r.delta_bytes)}</td>
+    <td>${esc(({keep:'保留',green:'绿灯',yellow:'黄灯',red:'红灯'})[r.decision]||'—')} ${esc(r.note)}</td>
+  </tr>`).join('');
+  return `<div class="overview"><h3>历史对比 · 按增长量排序</h3>
+    <p class="filter-summary">${esc(h.from||'无上轮时间')} → ${esc(h.to||'未知')} · ${esc(h.note)}</p>
+    ${rows?`<div class="table-scroll"><table class="history-table"><thead><tr>
+      <th>路径</th><th>上轮</th><th>本轮</th><th>变化</th><th>历史决定</th>
+    </tr></thead><tbody>${rows}</tbody></table></div>`:''}</div>`;
+}
+
+function renderTools(){
+  if(!tiers.some(t=>DATA[t]?.length)) return '';
+  return `<div class="overview"><h3>查看目录</h3>
+    <div class="tools">
+      <input type="search" id="query" aria-label="搜索名称或路径" placeholder="搜索名称或路径">
+      <select id="tier" aria-label="清理分级"><option value="">全部分级</option>
+        <option value="green">绿灯</option><option value="yellow">黄灯</option><option value="red">红灯</option></select>
+      <select id="status" aria-label="执行状态"><option value="">全部状态</option>
+        ${Object.entries(EXEC_LABEL).map(([k,v])=>`<option value="${k}">${esc(v)}</option>`).join('')}</select>
+      <select id="order" aria-label="组内排序"><option value="">原顺序</option>
+        <option value="size">从大到小</option><option value="name">按名称</option></select>
+    </div><p class="filter-summary" id="subtotal" aria-live="polite"></p></div>`;
+}
+
+function filterRows(rows, query, tier, status, order) {
+  return rows.filter(({it,t})=>(!tier || tier===t) && (!status || status===it.exec_status)
+    && [it.name,it.path].some(x=>String(x||'').toLowerCase().includes(query.trim().toLowerCase())))
+    .sort((a,b)=>order==='size' ? (b.it.size_bytes||0)-(a.it.size_bytes||0)
+      :order==='name' ? String(a.it.name).localeCompare(String(b.it.name),'zh') : 0);
+}
+
+function initFilters(){
+  const rows=[];
+  for(const t of tiers){
+    document.querySelectorAll('.item.'+t).forEach((el,i)=>rows.push({el,t,it:DATA[t][i]}));
+  }
+  if(!rows.length) return;
+  const controls=['query','tier','status','order'].map(k=>document.getElementById(k));
+  const groups=new Set(rows.map(r=>r.el.closest('.sec')));
+  function refresh(){
+    const matches=filterRows(rows,...controls.map(c=>c.value));
+    for(const row of rows) row.el.hidden=true;
+    let bytes=0;
+    for(const {el,it,t} of matches){
+      el.hidden=false;
+      el.parentNode.appendChild(el);
+      if(t!=='red' && it.ledger_status==='counted') bytes+=it.size_bytes;
+    }
+    for(const group of groups){
+      const shown=group.querySelectorAll('.item:not([hidden])').length;
+      group.hidden=!shown;
+      group.querySelector('.count').textContent=shown+' 项';
+      const actions=group.querySelector('.sec-actions');
+      if(actions) actions.hidden=shown!==group.querySelectorAll('.item').length;
+    }
+    const total=DATA.ledger?.candidate_total?.value;
+    document.getElementById('subtotal').textContent=
+      `显示 ${matches.length} / ${rows.length} 项　·　筛选内已入账候选 ${fmtBytes(bytes)}　·　全量候选 ${fmtBytes(total)}（重叠子项不重复计入）`;
+  }
+  for(const c of controls) c.addEventListener('input',refresh);
+  refresh();
+}
+
 // mount
 const app=document.getElementById('app');
 app.innerHTML = renderSystem(DATA.system, DATA.summary)
+  + (DATA.notices?.length?`<div class="notices">${DATA.notices.map(esc).join('<br>')}</div>`:'')
   + renderCoverage()
+  + renderHistory()
   + renderTimes()
   + renderLedger()
   + renderTop5(DATA.top5)
   + renderPriority(DATA.summary)
+  + renderTools()
   + renderGreen(DATA.green)
   + renderYellow(DATA.yellow)
   + renderRed(DATA.red)
   + renderBeforeAfter()
   + renderDenied()
   + renderLongTerm(DATA.summary);
+initFilters();
 
 // copy handlers (delegated)
 document.addEventListener('click', e=>{

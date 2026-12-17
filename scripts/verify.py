@@ -22,6 +22,7 @@ verification_status，未验证就不允许出现 actual_released_bytes）。
 import argparse
 import json
 import os
+from pathlib import Path
 import shutil
 import stat
 import sys
@@ -31,7 +32,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-from pathlib import Path  # noqa: E402
 
 FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 FILE_ATTRIBUTE_SPARSE_FILE = 0x200
@@ -84,7 +84,7 @@ def measure_path(path, errors=None):
     info = {"path": path, "exists": True, "bytes": 0,
             "allocated_bytes": 0, "files": 0, "links": 0, "error": ""}
     try:
-        st = os.lstat(path)
+        st = os.lstat(os.path.normpath(path))
     except FileNotFoundError:
         info.update(exists=False, error="路径不存在")
         return info
@@ -132,7 +132,7 @@ def measure_path(path, errors=None):
 def disk_usage(drive):
     try:
         t, u, f = shutil.disk_usage(drive)
-    except OSError as e:
+    except (OSError, ValueError) as e:
         return {"drive": drive, "error": str(e)}
     return {"drive": drive, "total_bytes": t, "used_bytes": u, "free_bytes": f,
             "measured_at": _now()}
@@ -225,7 +225,7 @@ def compare(before, paths=None):
     has_alloc = True
     for key, path in targets.items():
         b = baseline.get(key, {})
-        if (b.get("error") or b.get("exists", True) is not True or not _size(b.get("bytes"))
+        if (b.get("error") or b.get("exists") is not True or not _size(b.get("bytes"))
                 or ("allocated_bytes" in b and not _size(b["allocated_bytes"]))):
             result["failed_paths"].append(path)
             errors.append({"path": path, "error": b.get("error") or "缺少有效基线"})

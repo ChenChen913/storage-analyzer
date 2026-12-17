@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "dirs": {
+    "X:\\Demo\\Archive": {
+      "tier": "keep",
+      "note": "项目归档，保留"
+    },
+    "X:\\Demo\\Player\\GPUCache": {
+      "tier": "yellow",
+      "note": "已复核，留意再次增长",
+      "history": [
+        {
+          "at": "2025-12-31 09:00:00",
+          "size": 1048576
+        }
+      ]
+    }
+  }
+}

@@ -16,6 +16,8 @@ KB、在报告里是 GB 字符串、在 server.py 里是估算值。这里给出
 """
 from dataclasses import dataclass, field, asdict
 import bisect
+import ntpath
+import posixpath
 from pathlib import PurePosixPath, PureWindowsPath
 
 # 维度 A：清理性质
@@ -194,8 +196,8 @@ def path_key(path):
     if not path:
         return ()
     if path.startswith("/") and not path.startswith("//"):
-        return PurePosixPath(path).parts
-    return tuple(part.casefold() for part in PureWindowsPath(path).parts)
+        return PurePosixPath(posixpath.normpath(path)).parts
+    return tuple(part.casefold() for part in PureWindowsPath(ntpath.normpath(path)).parts)
 
 
 class SpaceLedger:

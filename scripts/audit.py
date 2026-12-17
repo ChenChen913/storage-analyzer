@@ -100,6 +100,8 @@ def load_state():
         st = statefile.load_json(AUDIT_STATE, {})
     if not isinstance(st, dict):
         st = {}
+    if st.get("version", 1) != 1:
+        raise ValueError("不支持的审计状态版本，请保留原始文件")
     st.setdefault("version", 1)
     st.setdefault("last_full_audit_at", "")
     st.setdefault("last_run_at", "")

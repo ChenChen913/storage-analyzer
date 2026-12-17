@@ -43,6 +43,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE = os.path.join(HERE, "..", "assets", "report_template.html")
 
 
+def static_html(data):
+    with open(TEMPLATE, "r", encoding="utf-8") as f:
+        template = f.read()
+    return template.replace("__DELETE_CONFIG__", "null").replace(
+        "__REPORT_DATA__", json_for_script(data))
+
+
 def main():
     ap = argparse.ArgumentParser(description="生成静态存储分析报告")
     ap.add_argument("src", help="analysis JSON")
@@ -72,13 +79,7 @@ def main():
             print(f"归一化警告: {w}", file=sys.stderr)
     except Exception as e:
         print(f"归一化失败（报告将缺少空间账本与时间基准）: {e}", file=sys.stderr)
-    with open(TEMPLATE, "r", encoding="utf-8") as f:
-        tpl = f.read()
-
-    blob = json_for_script(data)
-    # 静态报告不带删除能力（DELETE=null），删除按钮只在 server.py 服务时出现
-    html = tpl.replace("__REPORT_DATA__", blob).replace("__DELETE_CONFIG__", "null")
-
+    html = static_html(data)
     with open(args.out, "w", encoding="utf-8") as f:
         f.write(html)
     print(f"报告已生成: {args.out}")

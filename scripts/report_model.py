@@ -340,17 +340,37 @@ def collect_times(data, scan, env, probe):
     env = env or {}
     probe = probe or {}
     ba = data.get("before_after") or {}
+    prior = data.get("times") or {}
     return {
         "scan_id": scan.get("scan_id") or data.get("scan_id") or "",
         "scan_started_at": scan.get("scan_started_at") or data.get("scan_started_at") or "",
         "scan_finished_at": scan.get("scan_finished_at") or data.get("scan_finished_at") or "",
-        "env_captured_at": env.get("captured_at") or "",
-        "probe_assessed_at": probe.get("assessed_at") or "",
+        "env_captured_at": env.get("captured_at") or prior.get("env_captured_at", ""),
+        "probe_assessed_at": probe.get("assessed_at") or prior.get("probe_assessed_at", ""),
         "report_generated_at": data.get("generated_at") or now_str(),
         "cleanup_executed_at": ba.get("executed_at") or "",
         "rescan_at": ba.get("rescan_at") or "",
         "note": "每一项都是它自己的采集时间；实时值（探测/体检）不会冒充扫描时的历史值",
     }
+
+
+def _consistent_rows(rows, value):
+    """Reject missing, malformed or double-counted evidence in imported reports."""
+    if type(value) is not int or not isinstance(rows, list) or not rows:
+        return False
+    deltas = {}
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("path"), str):
+            return False
+        key = contracts.path_key(row["path"])
+        before, after = row.get("before_bytes"), row.get("after_bytes")
+        if not key or type(before) is not int or type(after) is not int or min(before, after) < 0:
+            return False
+        if key in deltas or row.get("delta_bytes", before - after) != before - after:
+            return False
+        deltas[key] = before - after
+    return value == sum(max(0, delta) for key, delta in deltas.items()
+                        if not any(key[:i] in deltas for i in range(1, len(key))))
 
 
 def normalize_before_after(data, warnings):
@@ -365,11 +385,7 @@ def normalize_before_after(data, warnings):
     if status == "verified_by_rescan":
         value = ba.get("actual_released_bytes")
         rows = ba.get("items")
-        if (type(value) is not int or value < 0 or not isinstance(rows, list) or not rows
-                or ba.get("failed_paths") or ba.get("measure_errors")
-                or not all(isinstance(row, dict) and row.get("path")
-                           and type(row.get("before_bytes")) is int
-                           and type(row.get("after_bytes")) is int for row in rows)):
+        if (not _consistent_rows(rows, value) or ba.get("failed_paths") or ba.get("measure_errors")):
             warnings.append("复扫证据缺失或存在测量错误，已取消验证状态")
             status = "failed"
     out = dict(ba)
@@ -388,8 +404,9 @@ def normalize_before_after(data, warnings):
             out["actual_released_allocated_bytes"] = int(
                 out["actual_released_allocated_bytes"])
     for key in ("failed_paths", "remaining_paths", "regenerated_paths"):
-        out[key] = list(out.get(key) or [])
-    out["items"] = [i for i in (out.get("items") or []) if isinstance(i, dict)]
+        out[key] = out[key] if isinstance(out.get(key), list) else []
+    items = out.get("items")
+    out["items"] = [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
     return out
 
 
@@ -397,6 +414,10 @@ def normalize(data, scan=None, env=None, probe=None):
     """就地归一化 analysis JSON，返回 (data, warnings)。"""
     warnings = []
     data = data if isinstance(data, dict) else {}
+    if data.get("schema_version", 1) != 1:
+        raise ValueError("不支持的 schema_version，请保留原始报告")
+    if scan is None and data.get("coverage"):
+        scan = data
     probe_index = _index_by_path((probe or {}).get("assessments") or [])
 
     for tier in SECTIONS:

@@ -138,6 +138,14 @@ class ReportModelTests(unittest.TestCase):
             self.assertEqual(data["ledger"]["items"], 0)
             self.assertGreater(data["ledger"]["pending_count"], 0)
 
+    def test_old_double_counted_rescan_is_not_verified(self):
+        rows = [{"path": p, "before_bytes": 4096, "after_bytes": 0}
+                for p in ("/cache", "/cache/sub")]
+        ba = {"verification_status":"verified_by_rescan", "items":rows, "actual_released_bytes":8192}
+        data, _ = report_model.normalize({"before_after":ba})
+        self.assertEqual(data["before_after"]["verification_status"], "failed")
+        self.assertNotIn("actual_released_bytes", data["before_after"])
+
     def test_verification_requires_rows(self):
         for ba in ({}, {"actual_released_bytes": 10}, {"actual_released_bytes": 0, "failed_paths":["x"]}):
             ba["verification_status"] = "verified_by_rescan"

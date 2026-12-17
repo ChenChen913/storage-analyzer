@@ -170,6 +170,19 @@ class VerifyTests(unittest.TestCase):
         self.assertEqual(info["bytes"], 0)     # 只计链接本身，不把目标算进来
         self.assertEqual(info["links"], 1)
 
+    def test_cli_empty_or_invalid_snapshot(self):
+        src = os.path.join(self.tmp, "broken.json")
+        for content, expected in [("{}", "unverified"), ("{", "failed")]:
+            with open(src, "w", encoding="utf-8") as f:
+                f.write(content)
+            result = subprocess.run([sys.executable, os.path.join(SCRIPTS, "verify.py"),
+                                     "compare", "--before", src], capture_output=True,
+                                    env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+            self.assertEqual(result.returncode, 1)
+            data = json.loads(result.stdout)
+            self.assertEqual(data["verification_status"], expected)
+            self.assertNotIn("actual_released_bytes", data)
+
     def test_cli_snapshot_and_compare(self):
         a = self._make("a", [("f.bin", 2048)])
         out1 = os.path.join(self.tmp, "before.json")

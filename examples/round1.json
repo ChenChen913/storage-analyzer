@@ -1,0 +1,35 @@
+{
+  "scan_id": "sample-1",
+  "scan_started_at": "2026-01-01 09:00:00",
+  "scan_finished_at": "2026-01-01 09:00:03",
+  "scan_seconds": 3,
+  "system": {
+    "os": "Windows · 合成样例",
+    "disk_name": "X:",
+    "disk_total": "32 GB",
+    "disk_used": "18 GB",
+    "disk_free": "14 GB",
+    "filesystem": "NTFS",
+    "user": "Demo",
+    "home": "X:\\Demo",
+    "arch": "x64",
+    "build": "样例"
+  },
+  "coverage": {
+    "drives": [
+      "X:\\"
+    ],
+    "method": "sample",
+    "complete": true,
+    "files_scanned": 4
+  },
+  "file_inventory": {
+    "csv": [
+      {
+        "path": "round1.csv",
+        "drive": "X:\\",
+        "rows": 4
+      }
+    ]
+  }
+}
