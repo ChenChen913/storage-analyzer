@@ -7,9 +7,32 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
 </p>
 
-给 AI Agent 用的全盘存储分析 Skill：环境体检 → 扫描 → 三灯分级 → 执行状态探测 → 网页内安全处置 → 复扫验证。
+Windows / macOS 存储分析工具和 AI Agent Skill。扫描只读，默认生成离线报告。需要处置时单独启动本地服务，永久删除默认关闭。
 
-当前版本 0.4.1 ｜ 204 项测试（Windows 本机 6 项按环境跳过） ｜ 零第三方依赖 ｜ [性能基准](docs_bench.md)
+[性能基准](docs_bench.md) · [验证记录](references/validation.md) · [改进规格](SPEC.md) · Python 标准库
+
+## 两分钟体验
+
+在仓库根目录运行下面两条命令。输入是虚构的 X 盘清单，不会扫描你的硬盘，也不会连接模型。
+
+```sh
+python storage_analyzer.py analyze --scan examples/round1.json --out-dir state/demo1
+python storage_analyzer.py analyze --scan examples/round2.json --previous state/demo1/analysis.json --registry examples/registry.json --out-dir state/demo2
+```
+
+打开 `state/demo2/report.html`。Code Cache 增长 712 MiB，GPUCache 再次增长，Archive 保留了用户的历史决定。搜索 `Cache` 可看到两项，筛选小计随之变化，全量合计保持不变。样例有固定的历史日期，过期提示符合预期。重复运行请换用新的输出目录。
+
+![脱敏样例中的容量、扫描范围和两轮增长对比](assets/report-preview.png)
+
+| 平台 | 原生扫描 | 离线报告 |
+|---|---|---|
+| Windows | `analyze --drives C,D` 指定盘符，`--live` 使用默认扫描范围 | 支持 |
+| macOS | `analyze --live` 用 du 读取目标目录，无全盘 CSV | 支持 |
+| Linux | 不支持 | 支持导入已有清单 |
+
+统一入口 `python storage_analyzer.py analyze` 还可接 `--csv 清单.csv` 或 `--scan 扫描.json`。只有 CSV 时按覆盖未知处理。草稿基于目录规则和最大的 30 个其他叶目录，全部先标黄灯，无操作授权。可补写用途、判断理由和建议，再运行 `python storage_analyzer.py report --analysis state/demo2/analysis.json`。两个子命令均支持 `--probe`、`--previous` 和 `--registry`。
+
+输出包含可编辑的 `analysis.json`、静态 `report.html` 和记录来源及输出位置的 `manifest.json`。默认保存在 `state/reports/` 下的独立子目录，可用 `--out-dir` 指定新位置。报告可能含个人路径，请勿直接公开。下文的完整 Agent 流程适用于需要深入分析和交互处置的场景。
 
 ## 目录
 
@@ -34,14 +57,14 @@
 
 **与同类方案的主要差异是跨轮记忆。** 第 1 轮把每个 ≥20MB 目录的定性写进 `state/registry.json`，第 2 轮从 `registry.py diff` 的增量清单开始，而不是每次从零重看一遍。没有这一层，同一条路径会在每一轮被当成「新发现」重复分析。
 
-0.4.0 起还多了一层「可信」：每个数字都带时间、来源、范围与可信度；「该不该清」和「现在能不能清」分成两个维度；实际释放量必须复扫验证才写进报告。工具不该把一个估算值说得像实测值。
+0.4.0 起还多了一层「可信」：每个数字都带时间、来源、范围与可信度；「该不该清」和「现在能不能清」分成两个维度；复扫后分开展示路径减少量和卷可用空间变化。工具不该把一个估算值说得像实测值。
 
 ## 快速开始
 
 前置要求：
 
 - Python 3，仅用标准库，无需 `pip install`
-- Windows 为主；macOS 核心脚本与 204 项测试已在 GitHub macOS runner 通过（Finder 授权等人工交互未验）；Linux 不支持扫描
+- Windows 为主；macOS 核心脚本由 GitHub macOS runner 测试（Finder 授权等人工交互未验）；Linux 不支持扫描
 - 可选：Everything 的 `es.exe` 或 WizTree 的 `WizTree64.exe`，装了扫描会快很多
 
 仓库不含安装脚本。把整个目录放进宿主 Agent 的 skills 路径即可，本机实测位置是 `~/.agents/skills/storage-analyzer`。
@@ -67,7 +90,7 @@ python scripts/probe.py --paths "<候选目录>" --env "%TEMP%\storage_env.json"
 python scripts/server.py "%TEMP%\storage_analysis.json" --scan "%TEMP%\storage_scan.json" --env "%TEMP%\storage_env.json" --probe "%TEMP%\probe.json"
 ```
 
-第 3 步的 `storage_analysis.json` 要自己写，结构见 `scripts/build_report.py` 顶部注释与 [references/report-data-contract.md](references/report-data-contract.md)。
+第 3 步的 `storage_analysis.json` 可由统一入口生成草稿，再由 Agent 复核，结构见 `scripts/build_report.py` 顶部注释与 [references/report-data-contract.md](references/report-data-contract.md)。
 
 ## 用法
 
@@ -80,7 +103,7 @@ flowchart LR
     E --> F[analysis JSON]
     F --> G[server.py<br/>本地报告服务]
     G --> H[网页内移回收站/授权删除]
-    H --> I[verify.py<br/>复扫验证实际释放]
+    H --> I[verify.py<br/>复扫路径与卷变化]
 ```
 
 **数据源自动降级**：Everything → WizTree → `os.scandir` 全盘遍历。三者导出的都是同一份「路径,大小」CSV，后续聚合完全一致。`--source` 可以强制指定其中一个。
@@ -203,7 +226,7 @@ storage-analyzer/
 ├── references/           # 20 篇按场景拆分的参考文档
 ├── assets/
 │   └── report_template.html
-├── tests/                # 204 项单测 + 渲染冒烟 + 基准脚本
+├── tests/                # 单元测试 + 渲染冒烟 + 基准脚本
 └── state/                # 运行时状态，已在 .gitignore 中忽略
 ```
 
@@ -213,11 +236,11 @@ storage-analyzer/
 # 语法检查（CI 里跑的那条）
 python -m py_compile scripts/*.py
 
-# 单元测试：204 项通过，6 项按环境跳过（真实回收站 / 符号链接权限 / node 缺失）
+# 单元测试：按平台和权限跳过部分用例（真实回收站 / 符号链接权限 / node 缺失）
 python -m unittest discover -s tests -v
 
 # 性能基准（可选，会临时生成最大 225 MB 的合成清单）
-python tests/bench.py --rows 100000,1000000,3000000 --out docs_bench.md
+python tests/bench.py --rows 100000,1000000,3000000
 ```
 
 CI 在 `.github/workflows/tests.yml`：Ubuntu + Windows + macOS 矩阵，Python 3.11，只跑上面两条命令。
@@ -232,7 +255,7 @@ CI 在 `.github/workflows/tests.yml`：Ubuntu + Windows + macOS 矩阵，Python 
 | 1,000,000 | 0.45 s | 2.68 s | 5.21 s | ~0.1 MB |
 | 3,000,000 | 1.25 s | 8.22 s | 16.01 s | ~0.1 MB |
 
-清单是流式读取的，内存不随行数线性增长。
+该表使用固定的 552 个树节点。清单按行读取，目录树内存随目录数量和路径结构变化。更多分布见[新版基准](docs_bench.md)。
 
 ## 常见问题
 
@@ -260,11 +283,11 @@ CI 在 `.github/workflows/tests.yml`：Ubuntu + Windows + macOS 矩阵，Python 
 ## 已知限制
 
 - **Linux 不支持**：`scan.py` 遇到 Linux 直接返回 `unsupported_platform`。
-- **macOS 仅 CI 验证**：核心脚本与 204 项测试已在 GitHub macOS runner 通过（按环境跳过），但 Finder 自动化授权、真实废纸篓交互、`scan.py` 的 macOS 扫描分支没有人工操作验证；`probe.py` 的 Restart Manager、`environment.py` 的更新/待重启检测在 macOS 上仍返回 `unknown` 或不适用。
+- **macOS 仅 CI 验证**：核心脚本由 GitHub macOS runner 测试（按环境跳过），但 Finder 自动化授权、真实废纸篓交互、`scan.py` 的 macOS 扫描分支没有人工操作验证；`probe.py` 的 Restart Manager、`environment.py` 的更新/待重启检测在 macOS 上仍返回 `unknown` 或不适用。
 - **非管理员权限有盲区**：WizTree 普通权限读不到 `WindowsApps` 等受保护目录，此时 `coverage.limited=true`；卷影副本 `System Volume Information` 始终读不到，总量会有差额。
 - **L3 保护会让一部分真实垃圾也删不掉**：Downloads 里的安装包、桌面临时文件、`Documents` 下的大目录，即使报告列出来也只能人工处理。这是刻意的取舍——宁可少删，不可误删。
 - **执行状态探测有采样上限**：大目录只抽样前 200 个文件、2 层深度，深处被占用的文件可能漏判；`likely_available` 只表示「现在可以试」。
-- **实际释放量需要复扫**：没有跑 `verify.py compare` 就不会有「实际释放」数字，报告显示「未验证」。逻辑大小与磁盘占用分开记录；硬链接、压缩、稀疏文件会让「删掉文件」不等于「释放同样多的盘」，报告在两者不同时追加「按磁盘占用约 X」。
+- **如何读复扫结果**　`verify.py compare` 只对独立根目录累加正差。原路径逻辑大小减少、原路径磁盘占用估算减少、所测卷可用空间净变化分开显示。移入回收站后卷可用空间可能不变。缺少基线、读取失败、实测 0 B 分别显示不同状态。
 - **不提供「一键全自动清盘」**：每一步清理都需要明确的路径清单与（L2 时）逐路径授权。
 
 ## 如何贡献

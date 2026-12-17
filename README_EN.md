@@ -7,9 +7,32 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
 </p>
 
-A disk-wide storage analysis Skill for AI agents: environment check → scan → three-tier grading → execution-state probing → safe cleanup in the browser → post-cleanup verification.
+A storage analyzer and AI agent Skill for Windows and macOS. Scans are read-only. The default CLI builds an offline report. Cleanup requires a separate local service with permanent deletion disabled by default.
 
-Version 0.4.1 ｜ 204 tests (6 skipped on Windows) ｜ zero third-party dependencies ｜ [benchmarks](docs_bench.md)
+[Benchmarks](docs_bench.md) · [Validation](references/validation.md) · Python standard library
+
+## Try two sample scans
+
+Run these commands in the repository root. They use a fictional drive and require neither a live scan nor an AI model.
+
+```sh
+python storage_analyzer.py analyze --scan examples/round1.json --out-dir state/demo1
+python storage_analyzer.py analyze --scan examples/round2.json --previous state/demo1/analysis.json --registry examples/registry.json --out-dir state/demo2
+```
+
+Open `state/demo2/report.html`. Code Cache grew by 712 MiB, GPUCache grew again, and Archive retains a previous keep decision. Search for `Cache` to narrow the subtotal without changing the overall ledger. The sample dates are historical, so an age warning is expected. Use fresh output directories for subsequent runs.
+
+![Offline report with synthetic disk usage and growth figures](assets/report-preview.png)
+
+| Platform | Native scan | Offline report |
+|---|---|---|
+| Windows | `analyze --drives C,D` or `analyze --live` | Yes |
+| macOS | `analyze --live` uses du for selected directories | Yes |
+| Linux | Unsupported | Yes |
+
+Use `python storage_analyzer.py analyze --scan scan.json` or `--csv inventory.csv` to import existing data. A standalone CSV has unknown coverage. Directory rules and up to 30 other large leaf directories produce manual-review items without cleanup permissions. Edit the explanations in `analysis.json` and run `python storage_analyzer.py report --analysis state/demo2/analysis.json` to rebuild. Both commands accept `--probe`, `--previous` and `--registry`.
+
+Each run saves `analysis.json`, `report.html` and a source and output `manifest.json` under a fresh `state/reports/` subdirectory or the chosen `--out-dir`. Keep personal paths out of public repositories.
 
 ## Table of contents
 
@@ -35,14 +58,14 @@ The author's direct motivation: a cleanup tool that an agent can drive directly 
 
 **The main difference from similar tools is cross-round memory.** Round 1 writes every directory of 20 MB or more into `state/registry.json`; round 2 starts from the incremental list produced by `registry.py diff` instead of re-reading everything. Without that layer, the same path shows up as a "new finding" every round and gets analyzed again.
 
-0.4.0 adds a second layer: trust. Every number carries its own time, source, scope and confidence; "should this be cleaned" and "can it be cleaned right now" are two separate dimensions; and the actual released size only appears in the report after a verified re-scan.
+0.4.0 adds a second layer: trust. Every number carries its own time, source, scope and confidence; "should this be cleaned" and "can it be cleaned right now" are two separate dimensions; and a verified re-scan separates path reductions from changes in volume free space.
 
 ## Quick start
 
 Requirements:
 
 - Python 3, standard library only, no `pip install`
-- Windows first; macOS core scripts and all 204 tests pass on the GitHub macOS runner (Finder authorization and other interactive steps are not manually verified); Linux scanning is unsupported
+- Windows first; macOS core scripts run in GitHub macOS CI (Finder authorization and other interactive steps are not manually verified); Linux scanning is unsupported
 - Optional: Everything's `es.exe` or WizTree's `WizTree64.exe` — scans are much faster with either
 
 The repository ships no installer. Put the whole directory into your agent's skills path; on the machine this was developed on it lives at `~/.agents/skills/storage-analyzer`.
@@ -68,7 +91,7 @@ python scripts/probe.py --paths "<candidate>" --env "%TEMP%\storage_env.json" --
 python scripts/server.py "%TEMP%\storage_analysis.json" --scan "%TEMP%\storage_scan.json" --env "%TEMP%\storage_env.json" --probe "%TEMP%\probe.json"
 ```
 
-You write `storage_analysis.json` yourself in step 3. The schema is in the header comment of `scripts/build_report.py` and in [references/report-data-contract.md](references/report-data-contract.md).
+Use the unified CLI to draft an analysis for step 3, then review the proposed classifications. The schema is in the header comment of `scripts/build_report.py` and in [references/report-data-contract.md](references/report-data-contract.md).
 
 ## Usage
 
@@ -204,7 +227,7 @@ storage-analyzer/
 ├── references/           # 20 reference documents, split by scenario
 ├── assets/
 │   └── report_template.html
-├── tests/                # 204 unit tests + render smoke + benchmark script
+├── tests/                # unit tests + render smoke + benchmark script
 └── state/                # Runtime state, ignored by .gitignore
 ```
 
@@ -214,11 +237,11 @@ storage-analyzer/
 # Syntax check (the one CI runs)
 python -m py_compile scripts/*.py
 
-# Unit tests: 201 pass, 6 skipped by environment (real Recycle Bin / symlink privileges / missing node)
+# Unit tests: environment-dependent skips (real Recycle Bin / symlink privileges / missing node)
 python -m unittest discover -s tests -v
 
 # Benchmarks (optional; creates a synthetic inventory of up to 225 MB)
-python tests/bench.py --rows 100000,1000000,3000000 --out docs_bench.md
+python tests/bench.py --rows 100000,1000000,3000000
 ```
 
 CI lives in `.github/workflows/tests.yml`: Ubuntu + Windows + macOS matrix, Python 3.11, running exactly those two commands.
@@ -233,7 +256,7 @@ Real Recycle Bin cases run only with `SA_REAL_RECYCLE=1`, and they leave test en
 | 1,000,000 | 0.45 s | 2.68 s | 5.21 s | ~0.1 MB |
 | 3,000,000 | 1.25 s | 8.22 s | 16.01 s | ~0.1 MB |
 
-The inventory is streamed, so memory does not grow linearly with row count.
+The table holds the directory tree fixed at 552 nodes. Memory depends on the number and depth of directories. See the [distribution benchmarks](docs_bench.md).
 
 ## FAQ
 
@@ -261,11 +284,11 @@ Only inventories younger than 24 hours are reused by default (`--max-csv-age`). 
 ## Known limitations
 
 - **Linux is unsupported**: `scan.py` returns `unsupported_platform` there.
-- **macOS is CI-verified only**: core scripts and all 204 tests pass on the GitHub macOS runner (skipped by environment), but Finder automation authorization, the real Trash, and the macOS branch of `scan.py` have not been manually exercised. Restart Manager probing and update/reboot detection still return `unknown` or are inapplicable there.
+- **macOS is CI-verified only**: core scripts run in GitHub macOS CI (skipped by environment), but Finder automation authorization, the real Trash, and the macOS branch of `scan.py` have not been manually exercised. Restart Manager probing and update/reboot detection still return `unknown` or are inapplicable there.
 - **Blind spots without admin rights**: a normal-privilege WizTree export cannot read `WindowsApps` and similar protected directories, and then `coverage.limited=true`. Volume Shadow Copy storage (`System Volume Information`) is never readable, so totals show a gap.
 - **L3 protection also blocks some real junk**: installers in Downloads, temp files on the Desktop, large folders under `Documents` can only be handled by hand. This is a deliberate trade-off — fewer deletions, fewer mistakes.
 - **Probing has sampling limits**: large directories are sampled (200 files, depth 2), so a lock deep inside may be missed. `likely_available` only means "you can try now".
-- **Actual released size needs a re-scan**: without `verify.py compare` the report shows "unverified" instead of a number.
+- **Rescan results** show logical path reduction, estimated allocation reduction and the signed change in free space on the measured volume separately. Moving files to the Recycle Bin can leave free space unchanged. Missing baselines and failed measurements are distinct from a measured zero.
 - **No "one-click wipe everything"**: every cleanup needs an explicit path list and, for L2, a per-path grant.
 
 ## Contributing

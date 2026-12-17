@@ -21,6 +21,10 @@ description: >
 
 对 Windows（主）/ macOS（次）做一次只读存储分析，产出交互式 HTML 报告。流程：环境体检 → 扫描 → 增量审计 → 分析分级 → 执行状态探测 → 生成网页 → 清理与复扫验证 → 收尾。
 
+## 只读草稿入口
+
+可用 `python storage_analyzer.py analyze --scan 扫描.json` 读取本轮 JSON 及关联清单，或用 `--csv` 导入已有清单。Windows 可指定 `--drives C,D`。可选 `--previous`、`--registry`、`--probe` 分别传入上一轮分析、历史档案和本轮探测。生成的黄灯草稿只用于复核，未授予处置权限。补充用途、依据与建议后用 `python storage_analyzer.py report --analysis 分析.json` 重新渲染。扫描范围或时间不可比时不得推断清理成功。
+
 ## 按需阅读（渐进式披露）
 
 主文件只保留流程骨架和硬性规则。遇到下表场景再加载对应文件，不要一次性全读。
@@ -53,7 +57,7 @@ description: >
 - **两个维度不许合并（0.4.0）。** 清理性质（green / yellow / red）与执行状态（likely_available / in_use / permission_blocked / pending_restart / user_keep / unknown）是两回事。报告必须分开写，空间统计必须按执行状态互斥分桶，红档不计入「候选可释放」。
 - **扫描覆盖 ≠ 候选账本（0.4.1）。** `permission_blocked` 只表示候选路径本身权限不足，**不表示整盘读取盲区**；未读取区域是 `unknown`（未知），绝不能填 0，也不能计入候选可释放。报告必须单独展示 `ledger.coverage`：完整覆盖、覆盖受限、盲区未知、数据源与已读文件数。没有管理员权限时不得宣称「全盘完整覆盖」，也不得把 disk_used 与 CSV 总量的差额当成精确盲区字节数。
 - **统计必须能追溯（0.4.0）。** 每个空间数字都要说清：数值、单位、测量时间、数据来源、统计范围、可信度、是否估算。禁止把旧扫描数据混进本轮结果还标成同一轮；禁止把推测写成实测。
-- **实际释放必须复扫验证（0.4.0）。** 清理后用 `verify.py` 重新测量；未通过复扫验证就不许在报告或对话里说「实际释放 X GB」，只能写「未验证」。
+- **复扫必须区分三种变化。** 分开报告原路径逻辑大小减少、原路径磁盘占用估算减少和所测卷可用空间净变化。仅以 `verified_by_rescan` 展示路径减少数字。回收站、硬链接及其他并发写入都可能造成差异。
 - **每次扫描都是新一轮（0.4.0）。** `--reuse-csv` 只省导出这一步：复用清单会校验身份（大小/mtime）与年龄（默认 24 小时，`--max-csv-age` 调整），且 `coverage.complete` 强制为 `false`、标 `reused`。禁止用旧 CSV 冒充新扫描，禁止把复用的清单当成「本轮完整覆盖」。
 - **扫描中间产物必须收尾清理。** `scan.py` 会在 `%TEMP%` 生成 `scan_<盘符>.csv`（单盘 100-250MB，多盘可达 1GB+），还可能留下 `.wiz` 残留。这些文件是 Step 1.5 和 `--reuse-csv` 复扫的必需输入，**扫描后到报告交付前不得删除**；本轮分析彻底结束、用户确认不再复扫后，必须主动询问是否删除（流程见 Step 5）。只删自己命名的 `scan_*.csv` / `scan_*.csv.wiz`，`%TEMP%` 下其他文件一律不碰——清理它们也必须走 `act.py`/`server.py` 或先向用户确认。
 - **浏览器 / 应用缓存只删纯缓存。** 登录态文件（`Cookies`、`Login Data`、`Web Data`、`Bookmarks`、`Extensions`、`Preferences`、`History`）一条都不能丢；逐子目录判定见 [safe-cache-paths-windows.md](references/safe-cache-paths-windows.md)。
@@ -222,14 +226,14 @@ python3 scripts/server.py /tmp/storage_analysis.json
 
 ```bash
 # 清理前：记录待清理路径的基线（只读，必须在用户动手之前）
-python scripts/verify.py snapshot --paths "<路径1>" "<路径2>" --drive C --out "%TEMP%\before.json"
+python scripts/verify.py snapshot --paths "<路径1>" "<路径2>" --drive C: --out "%TEMP%\before.json"
 
 # 清理后：重新测量并对比
 python scripts/verify.py compare --before "%TEMP%\before.json" --out "%TEMP%\after.json"
 ```
 
 - 重新测量走文件系统真实遍历（`os.scandir`，不跟随链接），不是从旧清单推算。
-- 结果 `verification_status` 只有 `verified_by_rescan` 与 `failed`；**未验证就不许在报告里写「实际释放」**，`report_model.py` 会自动把未验证的 `actual_released_bytes` 移除并写 `actual_released_note`。
+- 结果 `verification_status` 有 `verified_by_rescan`、`unverified`（缺少基线或目标）与 `failed`（测量或输入错误）；**未验证就不许在报告里写「实际释放」**，`report_model.py` 会自动把未验证的 `actual_released_bytes` 移除并写 `actual_released_note`。
 - 对比项包括：逐项是否真的消失、残留路径、删后复发、磁盘可用空间变化（同一次测量口径）。
 - 用户已经先删了、没取基线 → 如实标「未验证」，不要用「扫描前后 disk_used 相减」冒充实际释放。
 
@@ -263,7 +267,7 @@ python scripts/growth.py --csv "%TEMP%\scan_C.csv" --days 30 --min-mb 100 --out 
 - 删除前读扫描 JSON 的 `temp_artifacts`，按实际大小汇报，不要凭印象估。
 - 只删精确匹配 `%TEMP%\scan_<盘符>.csv` 和 `scan_<盘符>.csv.wiz` 的文件；`%TEMP%` 下其他文件一律不碰。
 - **保留策略（0.4.0）**：留下的 CSV 默认 24 小时后就不能再被 `--reuse-csv` 复用（`--max-csv-age` 生效）。要么在窗口内复扫，要么重扫——不要拿一周前的 CSV 说「今天的结果」。
-- 删除后告知实际释放量；保留则告知位置、总体量、可复用截止时间和下次删除时机。
+- 删除后按复扫证据说明路径和卷变化；保留则告知位置、总体量、可复用截止时间和下次删除时机。
 - `%TEMP%` 里还有 `probe_*` / `verify_*` 之类临时 JSON 时，一并按同样规则询问。
 - macOS 只有调用方保存的 scan JSON（如 `/tmp/storage_scan.json`），同理在本轮结束后询问。
 
@@ -287,7 +291,7 @@ python scripts/growth.py --csv "%TEMP%\scan_C.csv" --days 30 --min-mb 100 --out 
 | `inspector.py` 截断 | `truncated=true` + `rows` / `warnings` | 说明只分析了前 N 行，别把部分结果当全量 |
 | `audit.py plan` 选档 | `mode` + `reasons` | 按档执行；用户明确要求全量时 `--force full` |
 | `audit.py` 档案损坏 | `signals.registry_corrupt=true` → 强制 `full` | 先备份再重建，别静默覆盖 |
-| `verify.py` 未验证 | `verification_status=failed` | 只写「未验证」，禁止写实际释放量 |
+| `verify.py` 未验证 | `unverified` 或 `failed` | 说明缺少基线或测量失败，不给出减少量 |
 | `server.py` 403 | token / Host / 白名单 / 越界 / 高危路径 / 永久删除未启用 / 授权缺失、过期、已用、报告不匹配 | 不要绕过；高危路径只给人工建议；授权问题按提示在网页上重新授权 |
 | `server.py` 400 | 未知 mode、paths 非法 | 修正 analysis JSON 后重启 |
 | `server.py --status` | 显示上次服务的 pid / 端口 / 是否存活 | 进程已退出就重启服务，旧授权一起失效 |
@@ -301,8 +305,8 @@ python scripts/growth.py --csv "%TEMP%\scan_C.csv" --days 30 --min-mb 100 --out 
 - 全部脚本是 **Python 3 标准库**，零第三方依赖（不用 pip install）。
 - **Windows**：默认没装 Python，需先安装 Python 3；命令用 `python` 或 `py -3`（不是 `python3`）。**macOS**：自带 `python3`、`du`、`diskutil`、`osascript`，开箱即用。
 - 本 skill 是 **agent 驱动**：扫描出数据后由 agent 做分级分析，不是双击即用的独立 App。
-- 自测：`python -m unittest discover -s tests -v`（0.4.1：204 项通过；Windows 本机跳过 6 项，Linux/macOS runner 按环境跳过）。真实回收站用例默认跳过（避免污染用户回收站），只有设置 `SA_REAL_RECYCLE=1` 才执行；报告模板冒烟测试需要本机有 `node`，没有就跳过。
-- 性能实测（合成清单，`python tests/bench.py --rows 100000,1000000,3000000 --out docs_bench.md`）：10 万行聚合 0.62 s、100 万行 5.21 s、300 万行 16.0 s；树构建 0.26 / 2.68 / 8.22 s；目录树峰值内存约 0.1 MB（清单是流式读取，不整体驻留）。
+- 自测：`python -m unittest discover -s tests -v`（按平台和权限跳过部分用例）。真实回收站用例默认跳过（避免污染用户回收站），只有设置 `SA_REAL_RECYCLE=1` 才执行；报告模板冒烟测试需要本机有 `node`，没有就跳过。
+- 性能实测（合成清单，`python tests/bench.py --rows 100000,1000000,3000000`）：10 万行聚合 0.62 s、100 万行 5.21 s、300 万行 16.0 s；树构建 0.26 / 2.68 / 8.22 s；固定 552 个树节点时峰值约 0.1 MB，目录数量增加会提高内存占用。
 
 ## 平台状态
 

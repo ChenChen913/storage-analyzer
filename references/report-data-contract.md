@@ -1,4 +1,12 @@
-# 报告数据契约（0.4.0）
+# 报告数据契约
+
+## 格式与兼容
+
+- 统一入口将 `analysis.json` 标为 `schema_version: 1`。未标版本的旧报告可按 v1 导入，目录条目至少应有 `name` 和 `path`，缺少系统信息时填 `system: {}`。导入不改写原件。旧报告若已重复计算父子目录，须重新复扫才能恢复验证状态。
+- `manifest.json`、`registry.json` 和 `audit_state.json` 各使用独立的 `version: 1`。档案及审计状态保留无版本旧格式的读取能力。读到未知版本应保留原件并使用相应版本的工具。升级前应保留一份状态目录副本，恢复时先停止写入，校验副本可读再切回。
+- `analyze --scan` 的 CSV 路径相对于扫描 JSON 解析。核对现有的大小、修改时间、行数和盘符记录。`--csv` 单独导入无法证实整盘覆盖。`--previous` 要求同一数据源、相同盘符范围、完整覆盖和递增的扫描时间，否则只展示历史决定。仅凭清单中缺少某项无法推断它已清理。
+- 静态报告中 `comparison.rows` 按字节增量降序排列。再次增长表示历史样本曾大于零，上一轮实测为零，本轮又大于零。`registry` 中的 `unobserved` 表示未观测到，可能与阈值或扫描范围有关。
+
 
 `scripts/report_model.py` 负责把 Agent 写的 analysis JSON 归一成报告可用的结构。所有字段名以本文件与 `scripts/contracts.py` 为准；模板 `assets/report_template.html` 只消费归一化后的结构。
 
@@ -55,6 +63,7 @@
 }
 ```
 
+- 先按路径组件分组。同一范围无冲突时只计最外层，保留子项明细。名称前缀相同的兄弟目录互不覆盖。冲突项标 `ledger_status=pending`，其他条目分别标 `counted` 或 `covered`。`pending_count` 只含待核对的绿黄项。只有实际入账项进入筛选小计。绿黄合计等于候选总量。
 - 六个执行状态桶**互斥**，之和等于 `candidate_total`；`SpaceLedger.check_exclusive()` 会校验，冲突写进 `errors` 与报告提示。
 - `red` 不进候选账本，单独放 `not_recommended_total`，注明「不计入候选可释放空间」。
 - `coverage` 是**扫描覆盖**，不是候选桶。`status != complete` 时，未读取区域只能写「未知」，不能写 0，也不计入候选可释放。`permission_blocked` 只表示候选路径本身权限不足，不能拿来解释整盘盲区。
@@ -80,20 +89,15 @@
 
 ## 清理前后对比 `data.before_after`
 
-```json
-{
-  "verification_status": "verified_by_rescan | unverified | failed",
-  "actual_released_bytes": 0,
-  "actual_released_note": "未复扫验证：本轮不输出实际释放字节数",
-  "items": [], "failed_paths": [], "remaining_paths": [], "regenerated_paths": [],
-  "disk_free_delta_bytes": 0,
-  "executed_at": "...", "rescan_at": "..."
-}
-```
+| 状态 | 证据要求 | 展示 |
+|---|---|---|
+| `unverified` | 缺少快照或目标 | 未验证 |
+| `failed` | 快照错误、路径没有基线、测量失败、明细与合计矛盾 | 验证失败并显示诊断 |
+| `verified_by_rescan` | 有效快照与同批路径的复扫明细 | 显示测量值，包括实测零值 |
 
-- `verification_status != verified_by_rescan` 时，`actual_released_bytes` 会被**强制移除**，改写成 `actual_released_note`。
-- 只有 `verify.py compare` 产出的、真正重新遍历文件系统的结果才算 `verified_by_rescan`。
-- 报告上的「清理后实际释放」只读这个字段；没有就显示「未验证」。
+仅在验证成功时提供 `actual_released_bytes`。它是独立统计根的逻辑大小正差之和。`items[].counted=false` 表示该明细已由上级覆盖。`actual_released_allocated_bytes` 表示占用估算减少，旧基线缺少占用时为 `null`。`disk_free_delta_bytes` 表示 `drive` 所指卷的可用空间净变化，允许负值和零，未测为 `null`。移入回收站后原路径变小，卷空间可能没有变化。
+
+`verify.py compare` 成功时退出码为 0，未验证或失败时输出诊断并返回 1，缺文件或参数错误返回 2。仅使用 `--paths` 选中的子集进行统计。重新导入结果时，归一化层会核对明细完整性与独立路径逻辑大小正差。
 
 ## 生成方式
 
