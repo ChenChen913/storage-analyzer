@@ -224,6 +224,43 @@ def build_coverage(scan, times=None):
     }
 
 
+def _groups(data):
+    """Group all overlapping entries before choosing a representative."""
+    by_path = {}
+    for tier in SECTIONS:
+        for item in data.get(tier) or []:
+            if isinstance(item, dict):
+                key = contracts.path_key(item.get("path"))
+                by_path.setdefault(key, []).append((tier, item))
+    groups = {}
+    for key in sorted(by_path):
+        root = next((key[:i] for i in range(1, len(key)) if key[:i] in by_path), key)
+        groups.setdefault(root, {})[key] = by_path[key]
+    return groups.values()
+
+
+def _conflict(group):
+    direct = {}
+    children = {}
+    states = set()
+    for key, entries in group.items():
+        if not key:
+            return "缺少路径"
+        sizes = {item.get("size_bytes") for _, item in entries}
+        if len(sizes) != 1 or None in sizes:
+            return "同一路径大小冲突或未知"
+        states.update((tier, item["exec_status"]) for tier, item in entries)
+        direct[key] = sizes.pop()
+        parent = next((key[:i] for i in range(len(key)-1, 0, -1) if key[:i] in group), None)
+        if parent:
+            children[parent] = children.get(parent, 0) + direct[key]
+    if len(states) > 1:
+        return "清理性质或执行状态冲突"
+    if any(direct[key] < size for key, size in children.items()):
+        return "父目录小于已知子目录合计"
+    return ""
+
+
 def build_ledger(data, warnings, times=None, scan=None):
     """互斥分桶：候选（绿+黄）按执行状态分桶，红档单独统计。
 
@@ -234,25 +271,40 @@ def build_ledger(data, warnings, times=None, scan=None):
     measured_at = times.get("scan_finished_at") or data.get("generated_at") or now_str()
     time_note = "" if times.get("scan_finished_at") else "（无扫描时间，按报告生成时间）"
     cand = contracts.SpaceLedger(scope="本轮清理候选（绿+黄）", source="analysis JSON")
-    red_bytes = 0
     by_nature = {n: 0 for n in contracts.NATURE}
-    for tier in SECTIONS:
-        for it in data.get(tier) or []:
-            if not isinstance(it, dict):
-                continue
-            sz = it.get("size_bytes")
-            if sz is None:
-                continue
-            by_nature[tier] += sz
-            if tier == "red":
-                red_bytes += sz
-                continue
-            cand.add(contracts.SpaceItem(
-                path=it.get("path") or it.get("name") or "?",
-                nature=tier, exec_status=it.get("exec_status", "unknown"),
-                bytes=sz, measured_at=it.get("measured_at") or measured_at,
+    pending = 0
+    for group in _groups(data):
+        entries = [entry for batch in group.values() for entry in batch]
+        tier, it = entries[0]
+        reason = _conflict(group)
+        labels = []
+        if len(entries) > len(group):
+            labels.append("重复")
+        if len(group) > 1:
+            labels.append("父子重叠")
+        if reason or labels:
+            detail = "待核对，未计入候选：" + reason if reason else "只统计一次"
+            cand.errors.append("%s %s %s" % (it.get("path") or "未知路径", "、".join(labels), detail))
+        for index, (nature, item) in enumerate(entries):
+            item["ledger_status"] = ("pending" if reason else "covered" if index else "counted")
+            if reason and nature != "red":
+                pending += 1
+        # Red entries stay separate even when a candidate covers them.
+        red_keys = set()
+        for key, batch in group.items():
+            sizes = {row["size_bytes"] for nature, row in batch if nature == "red"}
+            if key and len(sizes) == 1 and None not in sizes and not any(
+                    key[:i] in red_keys for i in range(1, len(key))):
+                by_nature["red"] += sizes.pop()
+                red_keys.add(key)
+        if reason or tier == "red":
+            continue
+        if cand.add(contracts.SpaceItem(
+                path=it["path"], nature=tier, exec_status=it["exec_status"],
+                bytes=it["size_bytes"], measured_at=it.get("measured_at") or measured_at,
                 source=it.get("source", ""), confidence=it.get("confidence", "unknown"),
-                is_estimate=bool(it.get("is_estimate", True))))
+                is_estimate=bool(it.get("is_estimate", True)))):
+            by_nature[tier] += it["size_bytes"]
 
     totals = cand.totals(measured_at=measured_at)
     errs = cand.check_exclusive()
@@ -272,10 +324,10 @@ def build_ledger(data, warnings, times=None, scan=None):
         "buckets": {k: totals[k] for k in contracts.EXEC_STATUS},
         "candidate_total": totals["candidate_total"],
         "by_nature": {k: _m(v, "按清理性质统计（%s）" % k) for k, v in by_nature.items()},
-        "not_recommended_total": _m(red_bytes, "红档：不建议直接清理",
+        "not_recommended_total": _m(by_nature["red"], "红档：不建议直接清理",
                                     "不计入候选可释放空间"),
         "coverage": build_coverage(scan, times),
-        "items": len(cand.items),
+        "items": len(cand.items), "pending_count": pending,
         "errors": errs,
         "note": time_note + "六个执行状态桶互斥且之和等于候选总量；「当前可尝试执行」只是现在可以试，"
                 "不保证释放；实际释放量以清理后复扫为准",
@@ -310,6 +362,16 @@ def normalize_before_after(data, warnings):
     if status not in ("verified_by_rescan", "unverified", "failed"):
         warnings.append("before_after.verification_status 非法：%s，按 unverified 处理" % status)
         status = "unverified"
+    if status == "verified_by_rescan":
+        value = ba.get("actual_released_bytes")
+        rows = ba.get("items")
+        if (type(value) is not int or value < 0 or not isinstance(rows, list) or not rows
+                or ba.get("failed_paths") or ba.get("measure_errors")
+                or not all(isinstance(row, dict) and row.get("path")
+                           and type(row.get("before_bytes")) is int
+                           and type(row.get("after_bytes")) is int for row in rows)):
+            warnings.append("复扫证据缺失或存在测量错误，已取消验证状态")
+            status = "failed"
     out = dict(ba)
     out["verification_status"] = status
     if status != "verified_by_rescan":
@@ -318,7 +380,8 @@ def normalize_before_after(data, warnings):
                             "避免把估算当成实测释放量")
         out.pop("actual_released_bytes", None)
         out.pop("actual_released_allocated_bytes", None)
-        out["actual_released_note"] = "未复扫验证：本轮不输出实际释放字节数"
+        out.pop("dir_delta_bytes", None)
+        out["actual_released_note"] = "验证失败" if status == "failed" else "未复扫验证"
     else:
         out["actual_released_bytes"] = int(out.get("actual_released_bytes") or 0)
         if out.get("actual_released_allocated_bytes") is not None:
@@ -326,7 +389,7 @@ def normalize_before_after(data, warnings):
                 out["actual_released_allocated_bytes"])
     for key in ("failed_paths", "remaining_paths", "regenerated_paths"):
         out[key] = list(out.get(key) or [])
-    out["items"] = list(out.get("items") or [])
+    out["items"] = [i for i in (out.get("items") or []) if isinstance(i, dict)]
     return out
 
 
@@ -344,6 +407,7 @@ def normalize(data, scan=None, env=None, probe=None):
             if isinstance(it, dict):
                 normalize_item(it, tier, probe_index, warnings)
 
+    data["schema_version"] = 1
     data["before_after"] = normalize_before_after(data, warnings)
     data["times"] = collect_times(data, scan, env, probe)
     data["ledger"] = build_ledger(data, warnings, data["times"], scan=scan)

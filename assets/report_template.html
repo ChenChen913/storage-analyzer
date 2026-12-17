@@ -283,25 +283,24 @@ function renderSystem(s, sm){
 
   const total = parseGB(s.disk_total) || 1;
   const used = parseGB(s.disk_used);
-  const ts = sm && sm.tier_stats;
-  const g = ts ? parseGB(ts.green) : 0;
-  const y = ts ? parseGB(ts.yellow) : 0;
-  const r = ts ? parseGB(ts.red) : 0;
+  const totals = DATA.ledger?.by_nature;
+  const sizeGb = tier => totals ? totals[tier].value / 2**30 : parseGB(sm?.tier_stats?.[tier]);
+  const g = sizeGb('green'), y = sizeGb('yellow'), r = sizeGb('red');
   const other = Math.max(0, used - g - y - r);
   let bar;
   let barNote = '';
-  if(g > 0 || y > 0 || r > 0){
+  if(s.disk_total && (g > 0 || y > 0 || r > 0)){
     const seg=(v,cls,label)=> v>0?`<i class="${cls}" style="width:${(v/total*100).toFixed(2)}%" title="${label}：约 ${v.toFixed(1)} GB（尚未执行）"></i>`:'';
     bar = seg(g,'seg-green','绿灯候选')+seg(y,'seg-yellow','黄灯候选')+seg(r,'seg-red','红档不建议清理')+seg(other,'seg-blue','系统及其他');
     barNote = `<div class="bar-note">彩色段是<b>尚未执行</b>的候选量（估算），<b>不是已释放的空间</b>；` +
-      `「当前可尝试执行」与「实际释放」见下方空间账本与清理前后对比。</div>`;
+      `「当前可尝试执行」与「复扫变化」见下方空间账本与清理前后对比。</div>`;
   } else {
     bar = `<i class="used" style="width:${(used/total*100).toFixed(2)}%"></i>`;
   }
   const fmtGB = v => v>0?`约 ${v.toFixed(1)} GB`:'-';
   const otherPill = other>0?`<span class="pill"><span class="dot blue"></span>系统及其他 <b>${fmtGB(other)}</b></span>`:'';
   let pills='';
-  if(sm && sm.tier_stats){
+  if(totals || (sm && sm.tier_stats)){
     pills=`<div class="pills">
       <span class="pill"><span class="dot green"></span>绿灯候选（未执行） <b>${fmtGB(g)}</b></span>
       <span class="pill"><span class="dot yellow"></span>黄灯候选（需人工） <b>${fmtGB(y)}</b></span>
@@ -340,7 +339,7 @@ function renderSystem(s, sm){
       <div class="stat"><div class="k">已用</div><div class="v">${esc(s.disk_used)}</div></div>
       <div class="stat"><div class="k">可用</div><div class="v">${esc(s.disk_free)}</div></div>
       ${s.purgeable?`<div class="stat"><div class="k">可清除(系统)</div><div class="v">${esc(s.purgeable)}</div></div>`:''}
-      <div class="stat"><div class="k">清理后实际释放</div><div class="v">${released!=null?fmtBytes(released):'未验证'}</div></div>
+      <div class="stat"><div class="k">原路径逻辑大小减少</div><div class="v">${released!=null?fmtBytes(released):'未验证'}</div></div>
     </div>
     ${releaseNote?`<div class="note">${esc(releaseNote)}</div>`:''}
     ${barLabel}
@@ -658,6 +657,7 @@ function card(tier,name,size,path,inner,it){
       <span class="item-name">${esc(name)}</span>
       <span class="item-badge"></span>
       ${historyBadge(it)}
+      ${it.ledger_status==='pending'?'<span class="item-history resurrected">待核对</span>':''}
       ${size?`<span class="item-size">${esc(cleanSize(size))}</span>`:''}
       <span class="chev">▶</span>
     </div>
@@ -728,7 +728,7 @@ const EXEC_LABEL = {
 function fmtBytes(n){
   if(n==null || isNaN(n)) return '—';
   const u=['B','KB','MB','GB','TB']; let v=Number(n), i=0;
-  while(v>=1024 && i<u.length-1){ v/=1024; i++; }
+  while(Math.abs(v)>=1024 && i<u.length-1){ v/=1024; i++; }
   return (i===0 ? v.toFixed(0) : v.toFixed(1)) + ' ' + u[i];
 }
 
@@ -785,19 +785,20 @@ function renderLedger(){
       黄灯候选 <b>${fmtBytes((nat.yellow||{}).value)}</b> ·
       红档不建议清理 <b>${fmtBytes(red.value)}</b>（不计入候选可释放）。</div>
     ${covHtml}
+    ${L.pending_count?`<div class="risk">待核对 ${Number(L.pending_count)} 项，不计入候选总量。${L.items?'':'全部候选待核对。'}</div>`:''}
     <div class="lgrid">
       <div class="litem total"><div class="k">候选可释放（绿+黄）</div>
         <div class="v">${fmtBytes(total.value)}</div>
         <div class="m">${esc(measLine(total))}</div></div>
       ${items}
-      <div class="litem ${rel!=null?'released':''}"><div class="k">清理后实际释放</div>
+      <div class="litem ${rel!=null?'released':''}"><div class="k">原路径逻辑大小减少</div>
         <div class="v">${rel!=null?fmtBytes(rel):'未验证'}</div>
         <div class="m">${rel!=null?('已由清理后复扫验证'+
           (relAlloc!=null&&relAlloc!==rel?'；按磁盘占用约 '+fmtBytes(relAlloc):'')+
           (ba.release_note?'<br>'+esc(ba.release_note):''))
           : esc((ba&&ba.actual_released_note)||'本轮没有经过复扫验证的实际释放量')}</div></div>
     </div>
-    ${(L.errors&&L.errors.length)?`<div class="risk">⚠️ 账本互斥校验失败：${esc(L.errors.join('；'))}</div>`:''}
+    ${(L.errors&&L.errors.length)?`<div class="risk">⚠️ 统计范围提示：${esc(L.errors.join('；'))}</div>`:''}
   </div>`;
 }
 
@@ -827,7 +828,7 @@ function renderBeforeAfter(){
   if(!ba) return '';
   const verified = ba.verification_status==='verified_by_rescan';
   const rows = (ba.items||[]).map(it=>`<tr>
-    <td class="path">${esc(it.path)}</td>
+    <td class="path">${esc(it.path)}${it.counted===false?'（已由上级统计）':''}${it.exists_after===false?'（原路径已不存在）':''}</td>
     <td class="size">${fmtBytes(it.before_bytes)}</td>
     <td class="size">${fmtBytes(it.after_bytes)}</td>
     <td class="size">${it.delta_bytes!=null?fmtBytes(it.delta_bytes):'—'}</td></tr>`).join('');
@@ -838,8 +839,14 @@ function renderBeforeAfter(){
     <div class="stats" style="margin-top:12px">
       ${ba.disk_used_before?`<div class="stat"><div class="k">清理前磁盘已用</div><div class="v">${esc(ba.disk_used_before)}</div></div>`:''}
       ${ba.disk_used_after?`<div class="stat"><div class="k">清理后磁盘已用</div><div class="v">${esc(ba.disk_used_after)}</div></div>`:''}
-      <div class="stat"><div class="k">实际释放字节</div>
+      <div class="stat"><div class="k">原路径逻辑大小减少</div>
         <div class="v">${verified?fmtBytes(ba.actual_released_bytes):'未验证'}</div></div>
+      <div class="stat"><div class="k">原路径磁盘占用估算减少</div>
+        <div class="v">${verified && ba.actual_released_allocated_bytes!=null?fmtBytes(ba.actual_released_allocated_bytes):'未知'}</div></div>
+      <div class="stat"><div class="k">所测卷可用空间净变化（${esc(ba.drive||'未指定')}）</div>
+        <div class="v">${verified && ba.disk_free_delta_bytes!=null?fmtBytes(ba.disk_free_delta_bytes):'未知'}</div></div>
+    </div>
+    <div class="note">移入回收站后原路径会变小，清空前可能没有腾出空间。卷净变化还受其他写入影响。
     </div>
     ${rows?`<div class="table-scroll" style="margin-top:14px"><table>
       <thead><tr><th>路径</th><th>清理前</th><th>清理后</th><th>差值</th></tr></thead>

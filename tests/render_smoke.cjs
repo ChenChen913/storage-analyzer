@@ -63,4 +63,16 @@ if (out.length < 500) {
   console.error('渲染结果过短，疑似未挂载：' + out.length);
   process.exit(4);
 }
+const assert = require('node:assert/strict');
+for (const [free, display] of [[0,'0 B'], [-2048,'-2.0 KB'], [2048,'2.0 KB'], [null,'未知']]) {
+  sandbox.free = free;
+  const comparison = vm.runInContext(`
+    DATA.before_after = {verification_status:'verified_by_rescan',
+      actual_released_bytes:1073741824, actual_released_allocated_bytes:null,
+      drive:'demo', disk_free_delta_bytes:free};
+    renderBeforeAfter()`, sandbox);
+  assert.ok(comparison.includes('原路径逻辑大小减少') && comparison.includes('1.0 GB'));
+  assert.ok(comparison.includes('原路径磁盘占用估算减少') && comparison.includes('回收站'));
+  assert.ok(comparison.split('所测卷可用空间净变化（demo）')[1].includes('>'+display+'<'));
+}
 console.log('RENDER_OK length=' + out.length);

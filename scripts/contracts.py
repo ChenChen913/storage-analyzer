@@ -16,6 +16,7 @@ KB、在报告里是 GB 字符串、在 server.py 里是估算值。这里给出
 """
 from dataclasses import dataclass, field, asdict
 import bisect
+from pathlib import PurePosixPath, PureWindowsPath
 
 # 维度 A：清理性质
 NATURE = ("green", "yellow", "red")
@@ -188,6 +189,15 @@ class SpaceItem:
     is_estimate: bool = True
 
 
+def path_key(path):
+    """Use component boundaries even when reading Windows reports on POSIX."""
+    if not path:
+        return ()
+    if path.startswith("/") and not path.startswith("//"):
+        return PurePosixPath(path).parts
+    return tuple(part.casefold() for part in PureWindowsPath(path).parts)
+
+
 class SpaceLedger:
     """把候选按执行状态分成互斥的桶，保证不重复计数。
 
@@ -207,25 +217,16 @@ class SpaceLedger:
 
     @staticmethod
     def _key(path):
-        return str(path or "").replace("/", "\\").rstrip("\\").lower()
-
-    @staticmethod
-    def _parent_key(key):
-        i = key.rfind("\\")
-        return key[:i] if i > 0 else ""
+        return path_key(path)
 
     def _overlaps(self, key):
-        """与已计入项是否存在父子重叠（同路径已由 _paths 处理）。"""
-        p = self._parent_key(key)
-        while p:
-            if p in self._paths:
-                return p
-            p = self._parent_key(p)
-        # 已计入项若是本路径的子孙，也会重复计数；排序后按前缀区间查一次。
-        i = bisect.bisect_left(self._sorted, key + "\\")
-        if i < len(self._sorted) and self._sorted[i].startswith(key + "\\"):
+        for i in range(1, len(key)):
+            if key[:i] in self._paths:
+                return key[:i]
+        i = bisect.bisect_left(self._sorted, key)
+        if i < len(self._sorted) and self._sorted[i][:len(key)] == key:
             return self._sorted[i]
-        return ""
+        return ()
 
     def add(self, item):
         if item.exec_status not in self.BUCKETS:

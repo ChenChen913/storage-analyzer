@@ -112,9 +112,37 @@ class ReportModelTests(unittest.TestCase):
         led = data["ledger"]
         self.assertTrue(any("重复" in e for e in led["errors"]))
         self.assertTrue(any("重复" in w for w in warnings))
-        # 黄灯那条与绿灯同路径，被跳过；只剩绿灯一项
-        self.assertEqual(led["items"], 1)
-        self.assertLess(led["candidate_total"]["value"], (12.3 + 30 + 5) * 2 ** 30)
+        self.assertEqual(led["items"], 0)
+        self.assertEqual(led["pending_count"], 2)
+        self.assertEqual(led["candidate_total"]["value"], 0)
+
+    def test_ledger_permutations_and_conflicts(self):
+        from itertools import permutations
+        a = {"path": r"C:\cache", "size_bytes": 8192}
+        b = {"path": r"C:\cache\sub", "size_bytes": 4096}
+        c = {"path": r"C:\cache-old", "size_bytes": 600}
+        for order in permutations([a,b,c]):
+            data, warnings = report_model.normalize({"green": [dict(x) for x in order]})
+            ledger = data["ledger"]
+            self.assertTrue(warnings)
+            self.assertEqual(ledger["candidate_total"]["value"], 8792)
+            self.assertEqual(ledger["by_nature"]["green"]["value"], 8792)
+            self.assertEqual(sum(x["value"] for x in ledger["buckets"].values()), 8792)
+            self.assertEqual(ledger["items"], 2)
+        for tier, child in [("red", b), ("yellow", b), ("green",dict(b,exec_status="in_use")),
+                            ("green",dict(a,size_bytes=42)), ("green",dict(b,size_bytes=9000))]:
+            d = {"green":[dict(a)]}
+            d.setdefault(tier, []).append(dict(child))
+            data, warnings = report_model.normalize(d)
+            self.assertTrue(warnings)
+            self.assertEqual(data["ledger"]["items"], 0)
+            self.assertGreater(data["ledger"]["pending_count"], 0)
+
+    def test_verification_requires_rows(self):
+        for ba in ({}, {"actual_released_bytes": 10}, {"actual_released_bytes": 0, "failed_paths":["x"]}):
+            ba["verification_status"] = "verified_by_rescan"
+            data, _ = report_model.normalize({"before_after":ba})
+            self.assertNotIn("actual_released_bytes", data["before_after"])
 
     def test_overlapping_parent_and_child_counted_once(self):
         """父目录与子目录同时入账时只能算一次，否则候选总量虚增。"""
@@ -249,7 +277,7 @@ class ReportModelTests(unittest.TestCase):
                              "verification_status": "verified_by_rescan",
                              "actual_released_bytes": 4096,
                              "disk_used_before": "800 GB", "disk_used_after": "799.9 GB",
-                             "failed_paths": ["C:\\x"], "remaining_paths": [],
+                             "failed_paths": [], "remaining_paths": [],
                              "regenerated_paths": ["C:\\cache\\chrome"],
                              "items": [{"path": "C:\\cache\\chrome", "before_bytes": 8192,
                                         "after_bytes": 4096, "delta_bytes": 4096}]}
