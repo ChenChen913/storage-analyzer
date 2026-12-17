@@ -2,6 +2,8 @@
 
 ## 第四版报告 · 2026-12-18
 
+[第四版的首次三平台验证](https://github.com/ChenChen913/storage-analyzer/actions/runs/50120845889)使用 Python 3.11，每个平台运行 228 项测试。Windows 跳过 4 项，macOS 和 Ubuntu 各跳过 18 项，三个任务均通过。
+
 Windows 11、Python 3.13.3、Node.js 24 和 Edge 无头浏览器。228 项自动化测试中 222 项通过，6 项跳过，包含 3 项符号链接权限测试、2 项 POSIX 路径测试和真实回收站测试。测试仅用临时目录和公开样例，未操作真实回收站。
 
 | 验证范围 | 结果 |
