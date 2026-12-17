@@ -15,6 +15,8 @@ CSV 读取、目录树构建、多维聚合、目录下钻、内存峰值。
 import argparse
 import os
 import random
+import platform
+import statistics
 import shutil
 import sys
 import tempfile
@@ -37,7 +39,7 @@ SUBS = ["Cache", "Code Cache\\js", "GPUCache", "logs", "IndexedDB\\db",
 EXTS = [".tmp", ".log", ".db", ".js", ".bin", ".dat", ".png", ".json", ".dll", ".txt"]
 
 
-def gen_csv(path, rows, seed=7):
+def gen_csv(path, rows, seed=7, dirs_count=0, depth=1):
     """合成清单：先造少量「重目录」，再灌文件，保证目录树有层次。"""
     rnd = random.Random(seed)
     dirs = []
@@ -48,11 +50,14 @@ def gen_csv(path, rows, seed=7):
     docs = ["C:\\Users\\me\\Documents\\proj%d\\src" % i for i in range(20)]
     dirs.extend(docs)
     dirs.extend(["C:\\Program Files\\App%d\\bin" % i for i in range(15)])
+    if dirs_count:
+        prefix = "C:\\Users\\me\\AppData\\Local" + "\\level" * (depth - 1)
+        dirs = [prefix + "\\d%d" % i for i in range(dirs_count)]
     written = 0
     with open(path, "w", encoding="utf-8-sig", newline="") as f:
         buf = []
         while written < rows:
-            d = dirs[rnd.randrange(len(dirs))]
+            d = dirs[written % dirs_count] if dirs_count else rnd.choice(dirs)
             name = "f%08d%s" % (written, EXTS[rnd.randrange(len(EXTS))])
             size = rnd.randrange(1, 200 * 1024)
             buf.append('"%s\\%s",%d\n' % (d, name, size))
@@ -71,10 +76,10 @@ def timed(fn, *a, **kw):
     return (time.perf_counter() - t0), out
 
 
-def bench_one(rows, keep=False, timeout=600):
+def bench_one(rows, keep=False, timeout=600, seed=7, dirs_count=0, depth=1):
     tmp = tempfile.mkdtemp(prefix="sa_bench_")
     csv = os.path.join(tmp, "scan_C.csv")
-    gen_s, gen_b = timed(gen_csv, csv, rows)
+    gen_s, gen_b = timed(gen_csv, csv, rows, seed, dirs_count, depth)
     res = {"rows": rows, "csv_mb": round(gen_b / 2 ** 20, 1),
            "gen_s": round(gen_s, 2)}
 
@@ -98,7 +103,7 @@ def bench_one(rows, keep=False, timeout=600):
     tracemalloc.stop()
     res["tree_s"] = round(t + t2, 2)
     res["tree_dirs"] = len(tree)
-    res["tree_peak_mb"] = round(peak / 2 ** 20, 1)
+    res["tree_peak_mb"] = round(peak / 2 ** 20, 3)
 
     # 3) 多维聚合（inspect all：类型/大文件/用户数据/缓存 + 应用画像，单次遍历）
     b = inspector.Budget(timeout=timeout)
@@ -107,6 +112,8 @@ def bench_one(rows, keep=False, timeout=600):
     res["agg_types"] = len(agg["types"]["types"])
     res["agg_apps"] = len(agg["apps"]["apps"])
     res["agg_rows"] = b.stats()["rows"]
+    res["complete"] = (used == 1 and n == rows == b.rows and not b.truncated
+                       and not b.errors and not b.malformed)
 
     # 4) 目录下钻（构建子目录索引 + 两层下钻）
     t, idx = timed(inventory.children_index, tree)
@@ -138,29 +145,36 @@ def main():
     ap.add_argument("--rows", default="100000,1000000,3000000")
     ap.add_argument("--keep", action="store_true", help="保留生成的 CSV")
     ap.add_argument("--out", default="")
+    ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--dirs", type=int, default=0, help="叶目录数，0 使用原有样例分布")
+    ap.add_argument("--depth", type=int, default=1, help="固定目录模式中，Local 以下的层数")
+    ap.add_argument("--repeat", type=int, default=1)
+    ap.add_argument("--timeout", type=float, default=600)
     args = ap.parse_args()
     sizes = [int(x) for x in args.rows.split(",") if x.strip()]
-
-    print("| 清单行数 | CSV | 读取 s | 行/s | 树构建 s | 目录数 | 树峰值内存 | "
-          "多维聚合 s | 下钻 s | 归一化 s |")
-    print("|---|---|---|---|---|---|---|---|---|---|")
-    lines = []
+    if (not sizes or min(sizes) < max(1, args.dirs) or args.dirs < 0 or
+            not 1 <= args.depth <= 55 or args.repeat < 1 or (args.depth != 1 and not args.dirs)):
+        ap.error("需满足 行数 >= 叶目录数，深度 1..55，重复次数 >= 1，指定深度时请传 --dirs")
+    lines = [
+        f"{platform.system()} {platform.release()} / Python {platform.python_version()} / "
+        f"seed {args.seed} / 叶目录 {args.dirs or '默认'} / 深度 {args.depth if args.dirs else '混合'} / "
+        f"{args.repeat} 次中位数", "",
+        "| 行数 | 实读最少 | 聚合最少 | CSV MiB | 读取 s | 树构建 s | 节点 | 峰值 MiB | 聚合 s | 下钻 s | 归一化 s | 状态 |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for n in sizes:
-        r = bench_one(n, keep=args.keep)
-        line = ("| {rows:,} | {csv_mb} MB | {read_s} | {read_rows_per_s:,} | {tree_s} | "
-                "{tree_dirs:,} | {tree_peak_mb} MB | {agg_s} | {drill_s} | "
-                "{normalize_s} |").format(**r)
-        print(line, flush=True)
-        lines.append(line)
-
+        runs = [bench_one(n, args.keep, args.timeout, args.seed, args.dirs, args.depth)
+                for _ in range(args.repeat)]
+        fields = ("csv_mb", "read_s", "tree_s", "tree_dirs", "tree_peak_mb",
+                  "agg_s", "drill_s", "normalize_s")
+        values = [n, min(r["read_rows"] for r in runs), min(r["agg_rows"] for r in runs)]
+        values.extend(statistics.median(r[key] for r in runs) for key in fields)
+        values.append("完整" if all(r["complete"] for r in runs) else "不完整")
+        lines.append("| " + " | ".join(map(str, values)) + " |")
+    output = "\n".join(lines)
+    print(output)
     if args.out:
         with open(args.out, "w", encoding="utf-8") as f:
-            f.write("| 清单行数 | CSV | 读取 s | 行/s | 树构建 s | 目录数 | 树峰值内存 | "
-                    "多维聚合 s | 下钻 s | 归一化 s |\n")
-            f.write("|---|---|---|---|---|---|---|---|---|---|\n")
-            f.write("\n".join(lines) + "\n")
-        print("基准结果已写入 %s" % args.out, file=sys.stderr)
-    return 0
+            f.write(output + "\n")
 
 
 if __name__ == "__main__":
