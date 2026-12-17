@@ -4,11 +4,15 @@
 |---|---|
 | 评审日期 | 2026-12-17 |
 | 基线 | 0.4.1 · [main @ 2287c8f](https://github.com/ChenChen913/storage-analyzer/tree/2287c8fc17e7458d0252433b48ebedc1f25289f7) |
-| 状态 | 实施中。功能、测试和发布分开记录，版本号仅表示建议顺序 |
+| 状态 | 功能已推送，三平台自动化测试通过。版本号仅表示建议顺序，未创建正式版本标签 |
 | 主要读者 | 维护者、负责实现和验收的开发者 |
 | 相关记录 | [历史修复清单](FIXPLAN.md) · [数据契约](references/report-data-contract.md) · [平台验证记录](references/validation.md) |
 
 ## 实施进度
+
+**2026-12-17 19:59（北京时间）**　提交 `93c2d5f` 在 Python 3.11 下的三项自动化检查均已通过：[Windows](https://github.com/ChenChen913/storage-analyzer/actions/runs/50046702078/job/154282466744)、[macOS](https://github.com/ChenChen913/storage-analyzer/actions/runs/50046702078/job/154282467366)、[Ubuntu](https://github.com/ChenChen913/storage-analyzer/actions/runs/50046702078/job/154282467631)。三平台均执行脚本编译和单元测试，平台相关用例按环境跳过。Ubuntu 通过不代表支持 Linux 整盘扫描。
+
+**2026-12-17 19:54（北京时间）**　已核对本地 HEAD 和 GitHub `main`，两者均为 [`93c2d5f`](https://github.com/ChenChen913/storage-analyzer/commit/93c2d5f09ac1118b138535e40232683cbac7451d)。本批包含统一入口与历史对比 `3e367b8`、性能基准 `0d16db3` 及文档更新。[本批三平台 CI](https://github.com/ChenChen913/storage-analyzer/actions/runs/50046702078) 已触发。
 
 **2026-12-17 19:52（北京时间）**　A1–A4 已有本地提交 `d2e0134`、`3c3b787`。Windows 首轮全套测试共 215 项，209 项通过、6 项跳过。此后又修改了校验逻辑并增加测试，最终全套回归共 218 项，212 项通过、6 项跳过，失败和错误均为零。第 1、3 节保留 0.4.1 的原始评审和复现数据，便于前后对照。
 
@@ -22,8 +26,8 @@
 | B2 性能基准 | 已完成 | 三组分布各跑三次。[基准记录](docs_bench.md) 含耗时、内存和实际行数，另测超时会标记为不完整 |
 | C1 历史分析 | 已通过回归 | [工作流测试](tests/test_workflow.py) 已验证增长排序、再次增长、保留决定和扫描范围变动 |
 | C2 报告体验 | 已通过浏览器检查 | Windows Edge 实测搜索、筛选和组内排序。筛选后全量合计保持不变，[预览](assets/report-preview.png) 使用合成数据 |
-| C3 平台验证 | 部分完成 | Windows 临时目录已测扫描、移出、复扫、恢复。权限错误和取消操作使用模拟。macOS 仍待验证，自动化与人工交互分开记录 |
-| 项目展示与发布 | 进行中 | 已更新双语说明和样例。GitHub 简介、最终提交与三平台 CI 待核对，尚未确认发布 |
+| C3 平台验证 | 自动化通过，桌面验收部分完成 | Windows 实机及 macOS 托管环境完成临时目录扫描、移出、复扫与恢复。回收站及取消操作使用模拟。独立 Mac 桌面与 Finder 弹窗未人工验证 |
+| 项目展示与发布 | 已推送，CI 通过 3/3 | 双语说明、样例和代码已推送至 GitHub `main`。仓库简介已更新。[验证记录](references/validation.md)列出各平台结果 |
 
 **测试边界**　按用户要求，仅在临时目录操作测试文件，回收站全程模拟。后续每完成一项实施、复测或发布检查，更新对应行和第 6 节清单，记录验证时间、提交号或运行链接。
 
@@ -230,7 +234,7 @@ python storage_analyzer.py report --analysis .\analysis.json
 |---|---|---|
 | C1 历史分析 | 0.6.0 | 用两轮以上固定数据展示增长排行、复发项和历史决定。扫描范围改变时提示不可直接比较，不能把漏扫当作清理成功 |
 | C2 报告体验 | 0.7.0 | 支持搜索、筛选、排序和历史对比。区分当前筛选小计与全量合计，切换显示方式不能改变统计结果 |
-| C3 平台验证 | 0.8.0 | Windows 和 macOS 各完成一份实机记录，覆盖权限不足、用户取消、复扫与恢复。真实回收站操作仅使用明确授权的临时样例。Linux 继续按实际支持范围标注 |
+| C3 平台验证 | 自动化通过，桌面验收部分完成 | Windows 实机及 macOS 托管环境完成临时目录扫描、移出、复扫与恢复。回收站及取消操作使用模拟。独立 Mac 桌面与 Finder 弹窗未人工验证 |
 | 对外展示 | 可独立推进 | 统一 GitHub 简介与中英文 README，区分只读扫描和可选处置。增加脱敏报告截图、可复跑样例及平台能力表 |
 | 稳定发布 | 1.0.0 候选 | 明确报告及历史状态格式版本，验证旧数据可读、升级失败可恢复，发布说明列出兼容范围和已知限制 |
 
@@ -244,8 +248,8 @@ python storage_analyzer.py report --analysis .\analysis.json
 - [x] 更新 [数据契约](references/report-data-contract.md)、[Skill 说明](SKILL.md)、[中文 README](README.md)、[英文 README](README_EN.md) 和 [变更记录](CHANGELOG.md)。
 - [x] 首轮 Windows 编译与全套单测通过。跳过 3 项链接权限、2 项 POSIX 路径和 1 项真实回收站测试。
 - [x] 最新改动已编译并运行全套测试，共 218 项，212 项通过，0 项失败，6 项跳过。
-- [ ] 核对本地与 GitHub 目标分支的提交号，记录推送结果。
-- [ ] 核对该提交的 Windows、macOS 和 Ubuntu CI，附运行链接及各平台验证范围。
+- [x] 本地与 GitHub `main` 的提交号一致，已确认本批改动推送成功（`93c2d5f`）。
+- [x] 核对 `93c2d5f` 的 [Windows、macOS 和 Ubuntu CI](https://github.com/ChenChen913/storage-analyzer/actions/runs/50046702078)，三项均通过。文首列出平台链接及验证范围。
 
 本机回归命令适用于 Windows PowerShell，真实回收站测试保持关闭。
 

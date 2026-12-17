@@ -16,6 +16,17 @@ Windows 11、Python 3.13.3、Node.js 24。编译统一入口和脚本后执行 `
 
 ## macOS 与跨平台验证
 
+[提交 93c2d5f 的三平台运行](https://github.com/ChenChen913/storage-analyzer/actions/runs/50046702078)已通过。以下为 Python 3.11 自动化测试日志中的结果。每个平台各发现 218 项，跳过的用例不计入通过数量。
+
+| 托管环境 | 通过 | 跳过 | 失败与错误 |
+|---|---:|---:|---:|
+| [Windows](https://github.com/ChenChen913/storage-analyzer/actions/runs/50046702078/job/154282466744) | 214 | 4 | 0 |
+| [macOS](https://github.com/ChenChen913/storage-analyzer/actions/runs/50046702078/job/154282467366) | 200 | 18 | 0 |
+| [Ubuntu](https://github.com/ChenChen913/storage-analyzer/actions/runs/50046702078/job/154282467631) | 200 | 18 | 0 |
+
+三个环境都实际执行了原生临时目录测试、模拟移动与恢复测试以及模拟回收站取消测试，均返回 `ok`。
+
+
 [GitHub Actions](https://github.com/ChenChen913/storage-analyzer/actions/workflows/tests.yml) 按提交记录 Windows、macOS 和 Ubuntu 的 Python 3.11 测试结果。在对应提交的日志里核对以下用例。
 
 - [test_native_temporary_directory](../tests/test_workflow.py) 在 macOS 调用原生 `du` 读取临时样例。在非 root 的 POSIX 环境中临时移除样例目录的访问权限，确认复扫失败，再恢复权限复测。
