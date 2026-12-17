@@ -37,6 +37,55 @@ class VerifyTests(unittest.TestCase):
                 f.write(b"x" * size)
         return d
 
+    def test_distinct_roots_and_subset(self):
+        a = self._make("cache", [(os.path.join("sub", "x"), 4096)])
+        b = os.path.join(a, "sub")
+        c = self._make("cache-old", [("y", 600)])
+        snapshots = [verify.snapshot(paths) for paths in
+                     ([a, b], [b, a], [a, a + os.sep, b], [b, c, a])]
+        self.assertEqual([s["total_bytes"] for s in snapshots], [4096]*3 + [4696])
+        shutil.rmtree(a)
+        shutil.rmtree(c)
+        for snap in snapshots:
+            snap["total_bytes"] = 999999  # do not trust old aggregate
+            result = verify.compare(snap)
+            self.assertEqual(result["actual_released_bytes"], 4696 if snap is snapshots[-1] else 4096)
+            self.assertEqual(result["actual_released_allocated_bytes"], snap["total_allocated_bytes"])
+            self.assertEqual(verify.compare(snap, [b, b])["actual_released_bytes"], 4096)
+
+    def test_missing_or_bad_evidence(self):
+        from unittest.mock import patch
+        a = self._make("a", [("x", 10)])
+        snap = verify.snapshot([a])
+        for bad, status in [({}, "unverified"), ({"items":[]}, "unverified"),
+                            ({"items":[None]}, "failed"), ({"items":{}}, "failed"),
+                            (dict(snap, errors=[{"error":"denied"}]), "failed"),
+                            ({"items":[{"path":a,"bytes":-5}]}, "failed"),
+                            (verify.snapshot([a+"missing"]), "failed")]:
+            result = verify.compare(bad)
+            self.assertEqual(result["verification_status"], status)
+            self.assertNotIn("actual_released_bytes", result)
+        self.assertEqual(verify.compare(snap, [])["verification_status"], "unverified")
+        self.assertEqual(verify.compare(snap, [a+"missing"])["verification_status"], "failed")
+        with patch("verify.os.lstat", side_effect=PermissionError("denied")):
+            self.assertEqual(verify.compare(snap)["verification_status"], "failed")
+        del snap["items"][0]["allocated_bytes"]
+        result = verify.compare(snap)
+        self.assertEqual(result["actual_released_bytes"], 0)
+        self.assertIsNone(result["actual_released_allocated_bytes"])
+
+    def test_disk_changes_and_missing_drive(self):
+        from unittest.mock import patch
+        snap = verify.snapshot([self._make("a", [("x", 10)])])
+        self.assertIsNone(verify.compare(snap)["disk_free_delta_bytes"])
+        snap["disk"] = {"drive": self.tmp, "free_bytes": 2048}
+        for free in (0, 2048, 4096):
+            with patch("verify.disk_usage", return_value={"free_bytes":free}):
+                result = verify.compare(snap)
+                self.assertEqual(result["disk_free_delta_bytes"], free-2048)
+                self.assertEqual(result["drive"], self.tmp)
+        self.assertIn("-2.0", verify._fmt(-2048))
+
     def test_measure_counts_files_and_bytes(self):
         d = self._make("a", [("f1.bin", 100), (os.path.join("sub", "f2.bin"), 200)])
         info = verify.measure_path(d)

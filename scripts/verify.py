@@ -31,7 +31,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-import safety  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 FILE_ATTRIBUTE_SPARSE_FILE = 0x200
@@ -81,21 +81,21 @@ def _is_link(st):
 def measure_path(path, errors=None):
     """-> {exists, bytes, allocated_bytes, files, links, error}。不跟随链接，不抛异常。"""
     errors = errors if errors is not None else []
-    info = {"path": path, "exists": os.path.lexists(path), "bytes": 0,
+    info = {"path": path, "exists": True, "bytes": 0,
             "allocated_bytes": 0, "files": 0, "links": 0, "error": ""}
-    if not info["exists"]:
-        info["error"] = "路径不存在"
-        return info
     try:
         st = os.lstat(path)
-    except OSError as e:
+    except FileNotFoundError:
+        info.update(exists=False, error="路径不存在")
+        return info
+    except (OSError, ValueError) as e:
         info["error"] = str(e)
         return info
     if _is_link(st):
         # 链接本身：只计链接，不计目标
         info["links"] = 1
         return info
-    if not os.path.isdir(path):
+    if not stat.S_ISDIR(st.st_mode):
         info["bytes"] = st.st_size
         info["allocated_bytes"] = _allocated_bytes(path, st)
         info["files"] = 1
@@ -138,103 +138,151 @@ def disk_usage(drive):
             "measured_at": _now()}
 
 
+def _key(path):
+    # Lexical only. Do not follow links to compute coverage.
+    return Path(os.path.abspath(path))
+
+
+def _roots(keys):
+    keys = set(keys)
+    return {key for key in keys if keys.isdisjoint(key.parents)}
+
+
 def snapshot(paths, drive=""):
-    errors = []
-    items = [measure_path(p, errors) for p in paths or []]
-    payload = {
-        "taken_at": _now(),
-        "drive": drive,
+    errors, items = [], {}
+    for path in paths or []:
+        key = _key(path)
+        if key not in items:
+            items[key] = measure_path(os.fspath(path), errors)
+    roots = _roots(items)
+    for key, row in items.items():
+        row["counted"] = key in roots
+    return {
+        "taken_at": _now(), "drive": drive,
         "disk": disk_usage(drive) if drive else {},
-        "items": items,
-        "total_bytes": sum(i["bytes"] for i in items),
-        "total_allocated_bytes": sum(i.get("allocated_bytes", 0) for i in items),
+        "items": list(items.values()),
+        "total_bytes": sum(items[k]["bytes"] for k in roots),
+        "total_allocated_bytes": sum(items[k]["allocated_bytes"] for k in roots),
         "errors": errors,
-        "note": "清理前测量：目录大小按文件系统实测（不跟随链接）；"
-                "磁盘可用空间用于交叉核对",
+        "note": "仅合计独立路径，已覆盖的子项保留明细。链接不跟随。",
     }
-    return payload
+
+
+def _size(value):
+    return type(value) is int and value >= 0
+
+
+def _baseline(items):
+    result = {}
+    for item in items:
+        path = item.get("path") if isinstance(item, dict) else None
+        if not isinstance(path, str) or not path or "\x00" in path:
+            raise ValueError("快照缺少有效路径")
+        key = _key(path)
+        previous = result.get(key)
+        if previous and any(previous.get(k) != item.get(k) for k in
+                            ("bytes", "allocated_bytes", "exists", "error")):
+            raise ValueError("快照重复路径测量冲突：" + path)
+        result[key] = item
+    return result
 
 
 def compare(before, paths=None):
-    """重新测量 -> before_after（报告模板直接可用）。"""
-    before = before or {}
-    b_items = {i["path"]: i for i in before.get("items") or [] if i.get("path")}
-    targets = list(paths or b_items.keys())
-
-    errors = []
-    rows, failed, remaining, regenerated = [], [], [], []
-    released = 0
-    alloc_released = 0
-    has_alloc = any("allocated_bytes" in i for i in before.get("items") or [])
-    ok_all = True
-    for p in targets:
-        b = b_items.get(p) or {"bytes": 0, "exists": True}
-        a = measure_path(p, errors)
-        if a["error"] and a["exists"]:
-            ok_all = False
-            failed.append(p)
-        if a["exists"]:
-            if b.get("exists", True) and not b.get("error"):
-                # 仍然存在：可能是还有残留，也可能是系统已重建
-                if a["bytes"] > 0:
-                    remaining.append(p)
-            else:
-                remaining.append(p)
-        delta = int(b.get("bytes") or 0) - int(a["bytes"] or 0)
-        if delta > 0:
-            released += delta
-        elif delta < 0:
-            regenerated.append(p)
-        alloc_delta = int(b.get("allocated_bytes") or 0) - int(a.get("allocated_bytes") or 0)
-        if has_alloc and alloc_delta > 0:
-            alloc_released += alloc_delta
-        rows.append({"path": p, "before_bytes": int(b.get("bytes") or 0),
-                     "after_bytes": a["bytes"], "delta_bytes": delta,
-                     "before_allocated_bytes": int(b.get("allocated_bytes") or 0),
-                     "after_allocated_bytes": int(a.get("allocated_bytes") or 0),
-                     "allocated_delta_bytes": alloc_delta,
-                     "existed_before": bool(b.get("exists", True)),
-                     "exists_after": a["exists"]})
-
-    disk_before = before.get("disk") or {}
-    disk_after = disk_usage(disk_before.get("drive")) if disk_before.get("drive") else {}
-    free_gain = None
-    if disk_before.get("free_bytes") is not None and disk_after.get("free_bytes"):
-        free_gain = int(disk_after["free_bytes"]) - int(disk_before["free_bytes"])
-
-    status = "verified_by_rescan" if (ok_all and not errors) else "failed"
-    payload = {
-        "verification_status": status,
-        "executed_at": "",                      # 由调用方（清理记录）填写
-        "rescan_at": _now(),
-        "measured_before_at": before.get("taken_at", ""),
-        "actual_released_bytes": released,
-        "actual_released_allocated_bytes": alloc_released if has_alloc else None,
-        "dir_delta_bytes": released,
-        "disk_free_delta_bytes": free_gain,
-        "disk_used_before": _fmt(disk_before.get("used_bytes")),
-        "disk_used_after": _fmt(disk_after.get("used_bytes")),
-        "items": rows,
-        "failed_paths": failed,
-        "remaining_paths": remaining,
-        "regenerated_paths": regenerated,
-        "measure_errors": errors,
-        "note": "actual_released_bytes 是同一批路径清理前后的大小差（文件系统实测），"
-                "不含系统自动回收；actual_released_allocated_bytes 是按磁盘占用的差值"
-                "（POSIX 取 st_blocks，Windows 对压缩/稀疏文件取 GetCompressedFileSize），"
-                "硬链接或稀疏文件较多时它更接近真实释放；disk_free_delta_bytes 是磁盘"
-                "可用空间的变化，会受其它进程同时写入影响，仅作交叉核对",
+    """Only a complete comparison can publish positive root deltas."""
+    result = {
+        "verification_status": "unverified", "executed_at": "", "rescan_at": _now(),
+        "measured_before_at": "", "items": [], "failed_paths": [],
+        "remaining_paths": [], "regenerated_paths": [], "measure_errors": [],
+        "disk_free_delta_bytes": None, "drive": "",
+        "note": "缺少测量目标，请先生成清理前快照",
     }
-    if not ok_all:
-        payload["note"] += "；存在测量失败，验证状态记为 failed"
-    return payload
+
+    def fail(reason):
+        result.update(verification_status="failed", note=reason)
+        return result
+
+    if before is None or before == {}:
+        return result
+    if not isinstance(before, dict) or not isinstance(before.get("items"), list):
+        return fail("快照结构无效，items 应为数组")
+    if before.get("errors") or not isinstance(before.get("errors", []), list):
+        result["measure_errors"] = before.get("errors")
+        return fail("清理前快照存在读取错误，请重新测量")
+    if not before["items"] or paths == []:
+        return result
+    result["measured_before_at"] = before.get("taken_at", "")
+    try:
+        baseline = _baseline(before["items"])
+        targets = ({_key(p): os.fspath(p) for p in paths} if paths is not None
+                   else {k: v["path"] for k, v in baseline.items()})
+    except (ValueError, TypeError, OSError) as e:
+        return fail(str(e))
+    if not targets:
+        return result
+    roots = _roots(targets)
+    errors = result["measure_errors"]
+    released = allocated = 0
+    has_alloc = True
+    for key, path in targets.items():
+        b = baseline.get(key, {})
+        if (b.get("error") or b.get("exists", True) is not True or not _size(b.get("bytes"))
+                or ("allocated_bytes" in b and not _size(b["allocated_bytes"]))):
+            result["failed_paths"].append(path)
+            errors.append({"path": path, "error": b.get("error") or "缺少有效基线"})
+            continue
+        local_errors = []
+        a = measure_path(path, local_errors)
+        if local_errors or (a["exists"] and a["error"]):
+            result["failed_paths"].append(path)
+            errors.extend(local_errors or [{"path": path, "error": a["error"]}])
+            continue
+        if a["exists"] and a["bytes"]:
+            result["remaining_paths"].append(path)
+        delta = b["bytes"] - a["bytes"]
+        alloc_delta = (b["allocated_bytes"] - a["allocated_bytes"]
+                       if "allocated_bytes" in b else None)
+        if key in roots:
+            released += max(0, delta)
+            if delta < 0:
+                result["regenerated_paths"].append(path)
+            if alloc_delta is None:
+                has_alloc = False
+            else:
+                allocated += max(0, alloc_delta)
+        result["items"].append({
+            "path": path, "counted": key in roots, "before_bytes": b["bytes"],
+            "after_bytes": a["bytes"], "delta_bytes": delta,
+            "before_allocated_bytes": b.get("allocated_bytes"),
+            "after_allocated_bytes": a["allocated_bytes"],
+            "allocated_delta_bytes": alloc_delta, "existed_before": True,
+            "exists_after": a["exists"],
+        })
+    if errors:
+        return fail("测量失败：" + str(errors[0]["error"]))
+    disk = before.get("disk", {})
+    if not isinstance(disk, dict) or not isinstance(disk.get("drive", ""), str):
+        return fail("快照中的磁盘信息无效")
+    drive = disk.get("drive", "")
+    after = disk_usage(drive) if drive else {}
+    if _size(disk.get("free_bytes")) and _size(after.get("free_bytes")):
+        result["disk_free_delta_bytes"] = after["free_bytes"] - disk["free_bytes"]
+    result.update(
+        verification_status="verified_by_rescan", drive=drive,
+        actual_released_bytes=released, dir_delta_bytes=released,
+        actual_released_allocated_bytes=allocated if has_alloc else None,
+        disk_used_before=_fmt(disk.get("used_bytes")) if _size(disk.get("used_bytes")) else "",
+        disk_used_after=_fmt(after.get("used_bytes")) if _size(after.get("used_bytes")) else "",
+        note="仅累加独立路径的正差。移入回收站后原路径变小，清空前可能没有腾出空间。"
+             "硬链接、压缩与稀疏文件影响占用估算。卷净变化还受其他写入影响。",
+    )
+    return result
 
 
 def _fmt(n):
     if n is None:
-        return ""
+        return "未知"
     for unit in ("B", "KB", "MB", "GB", "TB"):
-        if n < 1024 or unit == "TB":
+        if abs(n) < 1024 or unit == "TB":
             return "%.1f %s" % (n, unit)
         n /= 1024.0
     return ""
@@ -261,8 +309,12 @@ def main():
         if not os.path.exists(args.before):
             print("找不到清理前测量文件：%s" % args.before, file=sys.stderr)
             return 2
-        with open(args.before, encoding="utf-8-sig") as f:
-            payload = compare(json.load(f), args.paths)
+        try:
+            with open(args.before, encoding="utf-8-sig") as f:
+                payload = compare(json.load(f), args.paths)
+        except (OSError, ValueError) as exc:
+            payload = compare(None)
+            payload.update(verification_status="failed", note=str(exc))
 
     blob = json.dumps(payload, ensure_ascii=False, indent=1)
     if args.out:
@@ -272,9 +324,15 @@ def main():
     else:
         print(blob)
     if args.cmd == "compare":
-        print("验证状态：%s | 实测释放：%s | 磁盘可用变化：%s"
-              % (payload["verification_status"], _fmt(payload["actual_released_bytes"]),
-                 _fmt(payload["disk_free_delta_bytes"])), file=sys.stderr)
+        print("验证状态：%s | %s" % (payload["verification_status"], payload["note"]),
+              file=sys.stderr)
+        if payload["verification_status"] != "verified_by_rescan":
+            return 1
+        print("原路径逻辑大小减少 %s | 原路径磁盘占用估算减少 %s | 所测卷可用空间净变化 (%s) %s"
+              % (_fmt(payload["actual_released_bytes"]),
+                 _fmt(payload["actual_released_allocated_bytes"]),
+                 payload["drive"] or "未指定", _fmt(payload["disk_free_delta_bytes"])),
+              file=sys.stderr)
     return 0
 
 
