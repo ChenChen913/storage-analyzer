@@ -61,7 +61,51 @@ def run(cmd, timeout=180):
         return ""
 
 
-def _mac_size(path, min_kb, issues, timeout=120):
+def _small_tree_kb(path, limit=128):
+    """Use allocated blocks for small trees. Delegate larger or unreadable ones to du."""
+    blocks = 0
+    pending = [path]
+    seen = set()
+    while pending:
+        current = pending.pop()
+        meta = os.lstat(current)
+        if not stat.S_ISDIR(meta.st_mode) and meta.st_nlink > 1:
+            identity = (meta.st_dev, meta.st_ino)
+            if identity in seen:
+                continue
+            seen.add(identity)
+        blocks += meta.st_blocks
+        if stat.S_ISDIR(meta.st_mode):
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    limit -= 1
+                    if limit < 0:
+                        return None
+                    pending.append(entry.path)
+    return (blocks + 1) // 2
+
+
+def _mac_size(path, min_kb, issues, timeout=120, cache=None):
+    if cache is not None and path in cache:
+        kb = cache[path]
+        issues["reused_sizes"] += 1
+    else:
+        try:
+            kb = _small_tree_kb(path)
+        except (OSError, AttributeError):
+            kb = None
+        if kb is None:
+            issues["du_calls"] += 1
+            kb = _du_kb(path, issues, timeout)
+        if cache is not None and kb is not None:
+            cache[path] = kb
+    if kb is not None and kb >= min_kb:
+        return {"name": os.path.basename(path), "path": path, "size_kb": kb,
+                "size_h": human(kb), "kind": "directory" if os.path.isdir(path) else "file"}
+    return None
+
+
+def _du_kb(path, issues, timeout):
     """du can print a numeric subtotal even when part of the tree was unreadable."""
     try:
         proc = subprocess.run(["du", "-sk", path], capture_output=True, timeout=timeout,
@@ -80,13 +124,10 @@ def _mac_size(path, min_kb, issues, timeout=120):
     if not match:
         issues["failed"] += 1
         return None
-    kb = int(match.group(1))
-    if kb >= min_kb:
-        return {"name": os.path.basename(path), "path": path, "size_kb": kb, "size_h": human(kb)}
-    return None
+    return int(match.group(1))
 
 
-def du_children(path, min_kb=51200, limit=40, *, issues=None):
+def du_children(path, min_kb=51200, limit=40, *, issues=None, cache=None, detail=None):
     """Size immediate children without accepting failed du subtotals."""
     if issues is None:
         issues = Counter()
@@ -110,10 +151,12 @@ def du_children(path, min_kb=51200, limit=40, *, issues=None):
         if os.path.islink(child):
             issues["links"] += 1
             continue
-        item = _mac_size(child, min_kb, issues)
+        item = _mac_size(child, min_kb, issues, cache=cache)
         if item:
             results.append(item)
     results.sort(key=lambda r: r["size_kb"], reverse=True)
+    if detail is not None:
+        detail.update(eligible=len(results), truncated=len(results) > limit)
     return results[:limit]
 
 
@@ -138,7 +181,7 @@ MAC_DEV_CACHE_PATHS = [
 ]
 
 
-def dev_caches_macos(issues=None):
+def dev_caches_macos(issues=None, cache=None):
     if issues is None:
         issues = Counter()
     results = []
@@ -158,7 +201,7 @@ def dev_caches_macos(issues=None):
             issues["failed"] += 1
             continue
         if stat.S_ISDIR(mode):
-            item = _mac_size(path, 51200, issues, timeout=180)
+            item = _mac_size(path, 51200, issues, timeout=180, cache=cache)
             if item:
                 results.append(item)
     results.sort(key=lambda r: r["size_kb"], reverse=True)
@@ -194,17 +237,29 @@ def system_info_macos():
 
 def scan_macos():
     system = system_info_macos()
-    groups, issues = {}, Counter()
+    groups, issues, cache, targets = {}, Counter(), {}, []
     for key, path, floor in MAC_TARGETS:
-        groups[key] = (dev_caches_macos(issues) if key == "dev_caches"
-                       else du_children(path, min_kb=floor, issues=issues))
+        detail = dict(group=key, min_bytes=floor * 1024, top=40, truncated=False)
+        prior = issues.copy()
+        if key == "dev_caches":
+            groups[key] = dev_caches_macos(issues, cache)
+            detail.update(paths=[os.path.expanduser(p) for p in MAC_DEV_CACHE_PATHS], top=None)
+        else:
+            detail["path"] = path
+            groups[key] = du_children(path, min_kb=floor, issues=issues, cache=cache, detail=detail)
+        diff = issues - prior
+        detail["status"] = ("partial" if any(diff[k] for k in ("failed", "denied", "timeout"))
+                            else "ok" if "eligible" in detail or key == "dev_caches" else "skipped")
+        targets.append(detail)
     # Targets overlap. A failed du invocation is not a count of distinct denied directories.
     errors = [f"macOS 扫描{label} {issues[key]} 次，已排除对应的不完整结果"
               for key, label in (("denied", "权限不足"), ("timeout", "超时"), ("failed", "失败"))
               if issues[key]]
-    note = "macOS 用 du 统计指定位置的磁盘占用，按大小和数量筛选。未扫描区域大小未知。"
+    note = "macOS 按分配块或 du 统计指定位置的磁盘占用，按大小和数量筛选。未扫描区域大小未知。"
     coverage = {
         "method": "du", "drives": ["/"], "files_scanned": None,
+        "scope": "mac_summary", "targets": targets, "du_calls": issues["du_calls"],
+        "reused_sizes": issues["reused_sizes"],
         "drives_detail": [{"drive": "/", "source": "du", "files": None, "denied": None,
                            "status": "partial", "links_skipped": issues["links"], "errors": errors}],
         "fallback_reasons": [], "denied_dirs": None, "errors": errors,
@@ -978,8 +1033,26 @@ def main():
     if sys.platform == "darwin":
         ap = argparse.ArgumentParser(description="Read-only macOS storage scanner (du)")
         ap.add_argument("--out", help="write scan JSON to file instead of stdout")
+        ap.add_argument("--roots", nargs="+", help="指定 Mac 目录或挂载卷，递归读取文件元数据")
+        ap.add_argument("--inventory-out", help="另存完整的已读文件清单 CSV，需指定 --roots")
+        ap.add_argument("--top", type=int, help="每个指定目录最多列出的直接子项数，默认 40")
+        ap.add_argument("--min-mb", type=int, help="指定目录的子项门槛，单位 MiB，默认 0")
         args = ap.parse_args()
-        system, groups, coverage = scan_macos()
+        if args.roots:
+            import mac_inventory
+            system = system_info_macos()
+            try:
+                if args.out and args.inventory_out and os.path.realpath(args.out) == os.path.realpath(args.inventory_out):
+                    ap.error("JSON 和 CSV 需要不同的输出路径")
+                groups, coverage, inspection = mac_inventory.collect(
+                    args.roots, system, minimum=(args.min_mb or 0) * 2**20,
+                    top=40 if args.top is None else args.top, inventory_out=args.inventory_out)
+            except (OSError, ValueError) as exc:
+                ap.error(str(exc))
+        else:
+            if any(v is not None for v in (args.inventory_out, args.min_mb, args.top)):
+                ap.error("--inventory-out、--top、--min-mb 需要指定 --roots")
+            system, groups, coverage = scan_macos()
         hierarchy = {
             "home": {"parent": None, "children": ["library", "downloads", "dev_caches"]},
             "library": {"parent": "home", "children": ["caches", "containers", "group_containers", "app_support"]},
@@ -1006,6 +1079,14 @@ def main():
                                "fresh": True, "note": "macOS 不生成 CSV 清单"},
             "scan_seconds": round(time.time() - started, 1),
         }
+        if args.roots:
+            data["_hierarchy"] = {}
+            data["inspection"] = inspection
+            data["file_inventory"] = {"rows": coverage["files_scanned"], "csv": [],
+                                      "note": "已逐文件汇总。报告无需重新读取导出的 CSV。"}
+            if args.inventory_out:
+                data["file_inventory"]["export"] = inventory.csv_identity(os.path.expanduser(args.inventory_out))
+            data["temp_artifacts"] = {"files": [], "total_kb": 0, "total_h": "0 KB"}
         if args.out:
             statefile.save_json(args.out, data)
             print(f"scan written to {args.out}", file=sys.stderr)

@@ -10,6 +10,10 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT))
+import mac_inventory
+import scan
+import storage_analyzer as cli
 import server
 import verify
 
@@ -63,3 +67,105 @@ end run
                                        check=True, timeout=120, capture_output=True)
                 self.assertEqual(sample.read_bytes(), payload)
                 self.assertEqual(verify.compare(before)["actual_released_bytes"], 0)
+
+
+class MacInventoryTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.root = self.tmp / "样例 Volume"
+        self.root.mkdir()
+        self.folder = self.root / "目录"
+        self.folder.mkdir()
+        self.file = self.folder / "sample,1.bin"
+        self.file.write_bytes(b"abc")
+        (self.root / "large.dat").write_bytes(b"x" * 11)
+
+    def draft(self, **options):
+        groups, coverage, inspection = mac_inventory.collect([self.root], {}, **options)
+        raw = {"groups": groups, "coverage": coverage, "inspection": inspection,
+               "scan_finished_at": "2026-12-18 10:00:00"}
+        return cli.draft(raw, self.tmp, [])[0]
+
+    def test_thresholds_limit_display_only_and_csv_is_optional(self):
+        target = self.tmp / "inventory.csv"
+        data = self.draft(inventory_out=target, top=1)
+        self.assertEqual(data["inspection"]["types"]["total_bytes"], 14)
+        self.assertTrue(data["coverage"]["roots"][0]["truncated"])
+        self.assertEqual([r["kind"] for r in data["yellow"]], ["file"])
+        self.assertEqual(dict(cli.inventory.iter_rows(target))[str(self.file)], 3)
+        with self.assertRaises(FileExistsError):
+            self.draft(inventory_out=target)
+        with self.assertRaises(ValueError):
+            self.draft(inventory_out=self.root / "loop.csv")
+        with self.assertRaises(ValueError):
+            self.draft(top=0)
+        self.assertEqual(self.draft(minimum=100)["yellow"], [])
+        self.assertEqual(self.draft(minimum=100)["coverage"]["files_scanned"], 2)
+
+    def test_volume_grouping_and_nested_roots(self):
+        other = self.tmp / "外接盘"
+        other.mkdir()
+        (other / "image.jpg").write_bytes(b"ok")
+        groups, coverage, _ = mac_inventory.collect(
+            [other, self.root, other], {"volumes": [{"mount": str(other)}]})
+        self.assertEqual(len(groups), 2)
+        self.assertEqual(coverage["files_scanned"], 3)
+        self.assertEqual(len(coverage["drives_detail"]), 2)
+        with self.assertRaises(ValueError):
+            mac_inventory.collect([self.root, self.folder], {})
+        with self.assertRaises(ValueError):
+            mac_inventory.collect([self.file], {})
+
+    def test_history_compares_same_roots_and_common_items_only(self):
+        first = self.draft()
+        self.file.write_bytes(b"abcde")
+        (self.root / "large.dat").unlink()
+        second = self.draft()
+        first["coverage"]["measured_us"] = 1
+        comp = cli.history_comparison(second, first, {})
+        self.assertTrue(comp["comparable"])
+        self.assertEqual([r["delta_bytes"] for r in comp["rows"]], [2])
+        self.assertFalse(cli.history_comparison(self.draft(top=2), first, {})["comparable"])
+        second["coverage"]["roots"][0]["inode"] = "changed"
+        self.assertFalse(cli.history_comparison(second, first, {})["comparable"])
+
+    def test_failure_excludes_subtree_and_blocks_comparison(self):
+        first = self.draft()
+        real = os.scandir
+
+        def restricted(path):
+            if path == str(self.folder):
+                raise PermissionError("denied")
+            return real(path)
+
+        with patch.object(os, "scandir", side_effect=restricted):
+            second = self.draft()
+        self.assertEqual(second["coverage"]["denied_dirs"], 1)
+        self.assertEqual([r["name"] for r in second["yellow"]], ["large.dat"])
+        self.assertFalse(cli.history_comparison(second, first, {})["comparable"])
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS allocated blocks")
+    def test_small_tree_matches_native_du_and_skips_links(self):
+        (self.folder / "link").symlink_to(self.file)
+        os.link(self.file, self.folder / "hard")
+        with (self.folder / "sparse").open("wb") as f:
+            f.truncate(2**28)
+        expected = int(subprocess.check_output(["du", "-sk", self.folder]).split()[0])
+        self.assertEqual(scan._small_tree_kb(str(self.folder)), expected)
+        self.assertIsNone(scan._small_tree_kb(str(self.folder), limit=1))
+        result = self.draft()
+        self.assertEqual(result["coverage"]["roots"][0]["links_skipped"], 1)
+        self.assertEqual(result["inspection"]["types"]["total_bytes"], 2**28 + 17)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS command line")
+    def test_local_scan_cli_and_rebuild(self):
+        out = self.tmp / "report"
+        subprocess.run([sys.executable, str(ROOT / "storage_analyzer.py"), "analyze",
+                        "--roots", str(self.root), "--out-dir", str(out)],
+                       capture_output=True, check=True)
+        data = cli.read_analysis(out / "report.html")
+        self.assertEqual(data["ledger"]["candidate_total"]["value"], 14)
+        self.assertEqual(data["ledger"]["coverage"]["status"], "partial")
+        self.assertEqual(data["inspection"]["types"]["total_files"], 2)

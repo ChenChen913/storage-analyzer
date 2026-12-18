@@ -184,6 +184,7 @@ class WorkflowTests(unittest.TestCase):
         target = self.tmp / "扫描 结果.json"
         with patch.object(scan, "MAC_TARGETS", [("home", str(self.tmp), 0)]), \
                 patch.object(scan, "system_info_macos", return_value={}), \
+                patch.object(scan, "_small_tree_kb", return_value=None), \
                 patch.object(scan.subprocess, "run", side_effect=results), \
                 patch.object(sys, "platform", "darwin"), \
                 patch.object(sys, "argv", ["scan.py", "--out", str(target)]), \
@@ -238,7 +239,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(scan.du_children(str(self.tmp), min_kb=0, issues=issues), [])
         finally:
             denied.chmod(0o700)
-        self.assertEqual(issues, {"denied": 1, "links": 1})
+        self.assertEqual(issues, {"denied": 1, "links": 1, "du_calls": 1})
         self.assertEqual(len(scan.du_children(str(self.tmp), min_kb=0)), 1)
 
     def test_probe_association_and_mac_summary(self):

@@ -69,14 +69,23 @@ def validate(data):
                 raise ValueError(f"{key}.scan_id 与本轮不符，请使用同一轮数据")
 
 
-def live_scan(drives):
+def live_scan(drives, roots=None, inventory_out=None, top=None, min_mb=None):
     cmd = [sys.executable, str(SCRIPTS / "scan.py")]
     if drives is not None:
         if sys.platform != "win32" or not re.fullmatch(r"[a-zA-Z](,[a-zA-Z])*", drives):
             raise ValueError("--drives 适用于 Windows，格式如 C,D")
         cmd += ["--drives", ",".join(dict.fromkeys(drives.upper().split(",")))]
-    proc = subprocess.run(cmd, check=True, stdout=subprocess.PIPE, encoding="utf-8",
+    if roots:
+        if sys.platform != "darwin":
+            raise ValueError("--roots 目前用于 macOS 本机扫描")
+        cmd.extend(["--roots", *roots])
+        for flag, value in (("--inventory-out", inventory_out), ("--top", top), ("--min-mb", min_mb)):
+            if value is not None:
+                cmd.extend([flag, str(value)])
+    proc = subprocess.run(cmd, capture_output=True, encoding="utf-8",
                           env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+    if proc.returncode:
+        raise ValueError(proc.stderr.strip() or "扫描失败")
     scan = json.loads(proc.stdout)
     if scan.get("error"):
         raise ValueError(scan["message"])
@@ -168,18 +177,50 @@ def draft(scan, base, warnings):
     entries = (scan.get("file_inventory") or {}).get("csv") or []
     if not isinstance(entries, list):
         raise ValueError("file_inventory.csv 应为数组")
-    if entries:
+    selected = coverage.get("scope") == "mac_roots"
+    items = {}
+    inspection = None
+    if selected:
+        roots = coverage.get("roots")
+        if not isinstance(roots, list) or not roots or not all(isinstance(r, dict) for r in roots):
+            raise ValueError("指定目录扫描缺少有效的根目录记录")
+        if entries or not isinstance(scan.get("inspection"), dict):
+            raise ValueError("指定目录扫描缺少文件汇总，或混入其他清单")
+        inspection = scan["inspection"]
+        sources = []
+        coverage.update(complete=False, partial=True)
+        for rows in scan.get("groups", {}).values():
+            if not isinstance(rows, list):
+                raise ValueError("指定目录扫描 groups 格式有误")
+            for item in rows:
+                if not isinstance(item, dict) or item.get("kind") not in ("file", "directory"):
+                    raise ValueError("指定目录扫描子项类型有误")
+                if (not isinstance(item.get("path"), str) or not item["path"]
+                        or item["path"] in items or type(item.get("size_bytes")) is not int):
+                    raise ValueError("指定目录扫描子项缺少路径、路径重复或大小有误")
+                items[item["path"]] = item
+        sizes = {p: item["size_bytes"] for p, item in items.items()}
+        warnings.extend(coverage.get("errors") or [])
+        if not sizes:
+            warnings.append("没有符合门槛的可读子项，请核对扫描范围、权限及筛选门槛")
+        if any(r.get("truncated") for r in coverage.get("roots", [])):
+            warnings.append("只列出各扫描根目录中最大的若干子项，文件统计包含所有已读记录")
+    elif entries:
         sizes, sources, inspection = read_inventory(entries, base, coverage, warnings)
     else:
         sizes, sources = scan_groups(scan.get("groups", {})), []
         coverage.update(complete=False, partial=True)
         if coverage.get("method") == "du":
+            items = {i["path"]: i for group in scan.get("groups", {}).values() if isinstance(group, list)
+                     for i in group if isinstance(i, dict) and i.get("path") and i.get("kind")}
             errors = [e for e in coverage.get("errors") or [] if isinstance(e, str)]
             if not sizes and errors:
                 raise ValueError("没有可用的扫描结果。" + "。".join(errors[:3]))
             warnings.extend(errors)
         warnings.append("仅含分组摘要，没有完整文件清单")
-    if not sizes:
+    if not sizes and coverage.get("scope") == "mac_summary":
+        warnings.append("指定位置没有超过大小门槛的可读项目，可用 --roots 逐文件统计")
+    elif not sizes and not selected:
         raise ValueError("没有可用目录，请核对 file_inventory.csv 或 groups")
     when = scan.get("scan_finished_at", "")
     if when and (datetime.now() - datetime.strptime(when, TIME)).total_seconds() > 86400:
@@ -196,17 +237,21 @@ def draft(scan, base, warnings):
     parents = {inventory.parent_of(p) for p in sizes}
     other = 0
     for path, size in sorted(sizes.items(), key=lambda pair: (-pair[1], pair[0])):
-        rule = rules.directory_rule(path)
-        if not rule:
+        meta = items.get(path, {})
+        kind = meta.get("kind", "directory")
+        rule = rules.directory_rule(path) if kind == "directory" else ""
+        if not rule and not selected:
             if path in parents or other >= 30:
                 continue
             other += 1
         rows.append({
-            "path": path, "name": inventory.base_of(path), "size_bytes": size,
-            "size": f"{size / 2**20:.2f} MB", "source": "CSV" if sources else "scan.groups",
+            "path": path, "name": meta.get("name") or inventory.base_of(path), "size_bytes": size,
+            **({"kind": kind, "files": meta.get("files")} if meta else {}),
+            "size": f"{size / 2**20:.2f} MB", "source": "macOS 文件清单" if selected else "CSV" if sources else "scan.groups",
             "scan_id": scan_id, "measured_at": when, "is_estimate": not coverage["complete"],
-            "content_profile": "目录规则 " + rule if rule else "占用较大的目录，未命中明确规则",
-            "why_manual": "目录名称无法证明内容可再生", "disposal": "请先核对用途与备份",
+            "content_profile": ("普通文件" if kind == "file" else
+                                "目录规则 " + rule if rule else "目录，未命中明确规则"),
+            "why_manual": "名称无法证明内容可再生", "disposal": "请先核对用途与备份",
             "risk": "此草稿不授予操作权限",
         })
     return {
@@ -214,8 +259,9 @@ def draft(scan, base, warnings):
         "scan_started_at": scan.get("scan_started_at", ""), "scan_finished_at": when,
         "system": scan.get("system") or {}, "scan_seconds": scan.get("scan_seconds"),
         "coverage": coverage, "green": [], "red": [], "yellow": rows,
-        **({"inspection": inspection, "inspection_time": report_model.now_str()} if entries else {}),
-        "summary": {"overview": "规则命中目录及最多 30 个其他叶目录。所有条目均待人工复核。"},
+        **({"inspection": inspection, "inspection_time": report_model.now_str()} if inspection is not None else {}),
+        "summary": {"overview": ("指定目录的直接子项，按逻辑大小排序。候选总量不等于可释放空间。"
+                                 if selected else "规则命中目录及最多 30 个其他叶目录。所有条目均待人工复核。")},
     }, sources
 
 
@@ -223,16 +269,33 @@ def history_comparison(data, previous, reg):
     # An absent directory may be below a reporting threshold or outside scan scope.
     def scope(d):
         cov = contracts.coverage_facts(d.get("coverage"))
+        if cov.get("scope") == "mac_roots":
+            roots = cov.get("roots") or []
+            if (not isinstance(roots, list) or not roots or cov.get("method") != "walk" or cov.get("errors")
+                    or cov.get("denied_dirs") or cov.get("reused") or cov.get("suspect") or cov.get("limited")
+                    or any(not isinstance(r, dict) or r.get("status") != "ok" or r.get("failed") or r.get("denied")
+                           or r.get("mounts_skipped") or not r.get("path")
+                           or r.get("device") is None or r.get("inode") is None for r in roots)):
+                return None
+            return ("mac_roots", cov.get("min_bytes"), cov.get("top"),
+                    sorted((r["path"], r["device"], r["inode"]) for r in roots))
         if (cov.get("complete") is True and cov.get("drives") and cov.get("method")
                 and not any(cov.get(k) for k in ("partial", "limited", "suspect", "reused",
                                                   "denied_dirs", "errors"))):
             return sorted(cov["drives"]), cov.get("method")
         return None
 
-    comparable = bool(previous and scope(data) and scope(data) == scope(previous)
-                      and previous.get("scan_finished_at", "") < data.get("scan_finished_at", "")
-                      and previous.get("scan_finished_at"))
-    note = ("仅比较两轮都列出的目录，未列出的项目不推断为已清理。" if comparable else
+    current = scope(data)
+    earlier = previous.get("scan_finished_at", "")
+    later = data.get("scan_finished_at", "")
+    ordered = bool(earlier and later and earlier < later)
+    if current and current[0] == "mac_roots":
+        before = (previous.get("coverage") or {}).get("measured_us")
+        after = data["coverage"].get("measured_us")
+        ordered = (bool(earlier and later and earlier <= later)
+                   and type(before) is int and type(after) is int and before < after)
+    comparable = bool(previous and current and current == scope(previous) and ordered)
+    note = ("仅比较两轮都列出的同类型项目，未列出的项目不推断为已清理。" if comparable else
             "扫描范围、覆盖或时间不可直接比较，未推算增减。" if previous else "仅展示历史决定。")
     old = {contracts.path_key(i["path"]): i for t in report_model.SECTIONS
            for i in previous.get(t, [])} if comparable else {}
@@ -242,6 +305,8 @@ def history_comparison(data, previous, reg):
         for item in data.get(tier, []):
             key = contracts.path_key(item["path"])
             entry, prior = known.get(key, {}), old.get(key, {})
+            if prior and prior.get("kind") != item.get("kind"):
+                prior = None
             if item.get("history") == "returned":
                 item.pop("history")
             if entry.get("tier") == "keep":
@@ -282,7 +347,7 @@ def run(args):
             scan = read_object(args.scan)
             base = Path(args.scan).resolve().parent
         else:
-            scan = live_scan(args.drives)
+            scan = live_scan(args.drives, args.roots, args.inventory_out, args.top, args.min_mb)
         data, sources = draft(scan, base, warnings)
         validate(data)
     build_report.attach_inspection(data, args.inspection, sources)
@@ -327,11 +392,15 @@ def main():
     parser = argparse.ArgumentParser(description="只读分析和静态报告")
     sub = parser.add_subparsers(dest="command", required=True)
     analyze = sub.add_parser("analyze")
-    source = analyze.add_mutually_exclusive_group(required=True)
+    source = analyze.add_mutually_exclusive_group()
     source.add_argument("--drives", help="Windows 盘符，如 C,D")
     source.add_argument("--live", action="store_true", help="调用平台默认扫描")
     source.add_argument("--scan", help="已有扫描 JSON")
     source.add_argument("--csv", nargs="+", help="无表头清单，覆盖标记为未知")
+    analyze.add_argument("--roots", nargs="+", metavar="PATH", help="macOS 指定目录或挂载卷，可多选")
+    analyze.add_argument("--inventory-out", help="另存指定目录下已读文件的 CSV")
+    analyze.add_argument("--top", type=int, help="每个指定目录列出的最大子项数，默认 40")
+    analyze.add_argument("--min-mb", type=int, help="指定目录的子项门槛，单位 MiB，默认 0")
     analyze.add_argument("--local-device", action="store_true",
                          help="仅当 CSV 来自本机时，采集当前设备与存储卷信息")
     report = sub.add_parser("report")
@@ -345,7 +414,15 @@ def main():
         p.add_argument("--previous", help="上一轮第四版 HTML 或 analysis.json")
         p.add_argument("--registry", help="只读目录档案")
     try:
-        run(parser.parse_args())
+        args = parser.parse_args()
+        if args.command == "analyze":
+            if args.roots and (args.csv or args.scan or args.drives is not None):
+                parser.error("--roots 仅用于本机扫描")
+            if not args.roots and not (args.csv or args.scan or args.drives is not None or args.live):
+                parser.error("请指定 --live、--roots、--drives、--csv 或 --scan")
+            if not args.roots and any(x is not None for x in (args.inventory_out, args.min_mb, args.top)):
+                parser.error("--inventory-out、--top、--min-mb 需要指定 --roots")
+        run(args)
     except (OSError, ValueError, TypeError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
 
