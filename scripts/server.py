@@ -41,7 +41,6 @@ import argparse
 import json
 import os
 import secrets
-import shutil
 import subprocess
 import sys
 import time
@@ -241,14 +240,27 @@ def move_to_trash(path):
 
 
 def _trash_macos(path):
-    # osascript Finder delete -> macOS Trash, recoverable. First run may prompt
-    # for Finder automation permission. Fall back to ~/.Trash move if it fails.
-    script = 'tell application "Finder" to delete (POSIX file %s as alias)' % json.dumps(path)
-    r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
-    if r.returncode != 0:
-        dest = os.path.join(HOME, ".Trash",
-                            os.path.basename(path.rstrip("/")) + "." + time.strftime("%H%M%S"))
-        shutil.move(path, dest)
+    # Resolve the parent only. Pass the filename as data, including spaces and
+    # non-ASCII characters. Finder must act on the item itself, even for links.
+    script = """
+on run argv
+    set parentFolder to POSIX file (item 1 of argv) as alias
+    set itemName to item 2 of argv
+    tell application "Finder" to delete item itemName of folder parentFolder
+end run
+"""
+    try:
+        result = subprocess.run(["/usr/bin/osascript", "-e", script, *os.path.split(path)],
+                                capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired as exc:
+        raise OSError("访达响应超时，请核对原路径和废纸篓后再操作") from exc
+    if result.returncode:
+        detail = result.stderr.strip()
+        if "(-1743)" in detail:
+            raise OSError("未获得控制访达的自动化权限，已停止操作")
+        if "(-128)" in detail:
+            raise OSError("访达操作已取消")
+        raise OSError(detail or "访达未能移入废纸篓")
 
 
 def _trash_windows(path):
@@ -388,6 +400,8 @@ def execute_action(mode, paths, grant=None):
                 status = "opened"
                 extra = {}
             elif mode == "trash":
+                if snap is None or not safety.verify_snapshot(raw, snap):
+                    raise OSError("路径在执行前发生变化（类型或身份改变），已拒绝执行")
                 move_to_trash(target)
                 status = "trashed"
                 extra = {}
