@@ -123,12 +123,17 @@ def check_permission():
 def check_processes():
     """进程清单（名称 + PID + 可执行路径）。只读。"""
     if not IS_WIN:
-        out = _run(["ps", "-eo", "comm,pid"], 15.0)
+        # macOS comm may be an absolute executable path containing spaces.
+        out = _run(["ps", "-ax", "-o", "pid=,comm="], 15.0)
         rows = []
-        for line in out.splitlines()[1:]:
+        for line in out.splitlines():
             parts = line.split(None, 1)
-            if len(parts) == 2:
-                rows.append({"name": parts[0], "id": parts[1], "path": ""})
+            if len(parts) == 2 and parts[0].isdigit():
+                pid, command = parts
+                rows.append({"name": os.path.basename(command), "id": pid,
+                             "path": command if os.path.isabs(command) else ""})
+        if not rows:
+            raise OSError("进程列表不可读")
         return rows
     data = _parse_json_maybe(_ps(
         "Get-Process | Select-Object Name,Id,Path | ConvertTo-Json -Compress", 20.0))
@@ -303,11 +308,12 @@ def snapshot(drives=None, candidates=None, timeout=15.0):
     if candidates:
         rel = []
         for p in procs:
-            path = (p.get("path") or "").lower()
+            path = os.path.normcase(p.get("path") or "")
             if not path:
                 continue
             for cand in candidates:
-                if path.startswith(str(cand).lower().rstrip("\\/")):
+                root = os.path.normcase(os.path.normpath(cand))
+                if path == root or path.startswith(os.path.join(root, "")):
                     rel.append({"name": p.get("name"), "id": p.get("id"),
                                 "path": p.get("path"), "matched": cand})
                     break

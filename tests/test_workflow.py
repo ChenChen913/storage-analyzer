@@ -1,4 +1,6 @@
 """Offline CLI and platform checks. Only ever operate on temporary files."""
+from collections import Counter
+import io
 import json
 import os
 from pathlib import Path
@@ -168,6 +170,76 @@ class WorkflowTests(unittest.TestCase):
             finally:
                 folder.chmod(0o700)
             self.assertEqual(verify.compare(snap)["actual_released_bytes"], 0)
+
+    def test_mac_scan_output_and_failed_subtotals(self):
+        for name in ("a", "b", "c", "d", "e"):
+            (self.tmp / name).mkdir()
+        results = [
+            subprocess.CompletedProcess([], 0, b"128\tpath\n", b""),
+            subprocess.CompletedProcess([], 1, b"256\tpartial\n", b"du: private: Permission denied\n"),
+            subprocess.TimeoutExpired(["du"], 120),
+            subprocess.CompletedProcess([], 0, b"unreadable", b""),
+            OSError("du unavailable"),
+        ]
+        target = self.tmp / "扫描 结果.json"
+        with patch.object(scan, "MAC_TARGETS", [("home", str(self.tmp), 0)]), \
+                patch.object(scan, "system_info_macos", return_value={}), \
+                patch.object(scan.subprocess, "run", side_effect=results), \
+                patch.object(sys, "platform", "darwin"), \
+                patch.object(sys, "argv", ["scan.py", "--out", str(target)]), \
+                patch.object(sys, "stdout", new_callable=io.StringIO) as stdout, \
+                patch.object(sys, "stderr", new_callable=io.StringIO):
+            scan.main()
+            self.assertEqual(stdout.getvalue(), "")
+        result = cli.read_object(target)
+        self.assertEqual([x["size_kb"] for x in result["groups"]["home"]], [128])
+        cov = result["coverage"]
+        self.assertTrue(cov["partial"])
+        self.assertFalse(cov["complete"])
+        self.assertIsNone(cov["denied_dirs"])
+        self.assertEqual(cov["drives_detail"][0]["status"], "partial")
+        self.assertEqual(len(cov["errors"]), 3)
+        self.assertNotIn("private", str(cov))
+        report = self.invoke("result", "analyze", "--scan", target)
+        self.assertIn("权限不足", str(report["notices"]))
+        self.assertEqual(report["ledger"]["candidate_total"]["value"], 128 * 1024)
+        result["groups"] = {}
+        with self.assertRaisesRegex(ValueError, "超时"):
+            cli.draft(result, self.tmp, [])
+
+    def test_mac_volume_metadata_and_stdout(self):
+        info = {"volumes": [{"mount": "/", "name": "自定义卷", "filesystem": "APFS"}]}
+        with patch.object(scan.device_info, "enrich", return_value=info), \
+                patch.object(scan, "run", return_value=""), \
+                patch.object(scan, "MAC_TARGETS", []), \
+                patch.object(sys, "platform", "darwin"), \
+                patch.object(sys, "argv", ["scan.py"]), \
+                patch.object(sys, "stdout", new_callable=io.StringIO) as stdout:
+            scan.main()
+        result = json.loads(stdout.getvalue())
+        self.assertEqual(result["system"]["disk_name"], "自定义卷")
+        self.assertEqual(result["system"]["disks"][0]["name"], "自定义卷")
+        self.assertFalse(result["coverage"]["complete"])
+        self.assertIsNone(result["coverage"]["files_scanned"])
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS native du")
+    def test_mac_denied_subtree_and_link(self):
+        if os.geteuid() == 0:
+            self.skipTest("chmod requires a non-root reader")
+        parent = self.tmp / "测试 目录"
+        denied = parent / "private"
+        denied.mkdir(parents=True)
+        (parent / "readable").write_bytes(b"x" * 8192)
+        (denied / "hidden").write_bytes(b"y" * 16384)
+        (self.tmp / "link").symlink_to(parent, target_is_directory=True)
+        issues = Counter()
+        denied.chmod(0)
+        try:
+            self.assertEqual(scan.du_children(str(self.tmp), min_kb=0, issues=issues), [])
+        finally:
+            denied.chmod(0o700)
+        self.assertEqual(issues, {"denied": 1, "links": 1})
+        self.assertEqual(len(scan.du_children(str(self.tmp), min_kb=0)), 1)
 
     def test_probe_association_and_mac_summary(self):
         path = self.tmp / "scan.json"

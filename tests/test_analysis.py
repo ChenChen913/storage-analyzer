@@ -188,6 +188,18 @@ class ContractTests(unittest.TestCase):
 
 
 class EnvironmentTests(unittest.TestCase):
+    @unittest.skipIf(IS_WIN, "POSIX ps")
+    def test_process_paths_with_spaces_and_candidate_boundaries(self):
+        app = "/Applications/Example App.app"
+        exe = app + "/Contents/MacOS/Example App"
+        output = f"  123 {exe}\n  456 {app}.old/helper\n  999 kernel_task\n"
+        with patch.object(environment, "_run", return_value=output):
+            rows = environment.check_processes()
+            snap = environment.snapshot(candidates=[app])
+        self.assertEqual(rows[0], {"id": "123", "name": "Example App", "path": exe})
+        self.assertEqual(rows[2]["path"], "")
+        self.assertEqual([p["id"] for p in snap["relevant_processes"]], ["123"])
+
     def test_desktop_shell_is_not_an_update_signal(self):
         for shell in ("sihost", "SiHost.exe"):
             for running in ("Running", "4", 4):

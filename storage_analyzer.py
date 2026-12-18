@@ -173,6 +173,11 @@ def draft(scan, base, warnings):
     else:
         sizes, sources = scan_groups(scan.get("groups", {})), []
         coverage.update(complete=False, partial=True)
+        if coverage.get("method") == "du":
+            errors = [e for e in coverage.get("errors") or [] if isinstance(e, str)]
+            if not sizes and errors:
+                raise ValueError("没有可用的扫描结果。" + "。".join(errors[:3]))
+            warnings.extend(errors)
         warnings.append("仅含分组摘要，没有完整文件清单")
     if not sizes:
         raise ValueError("没有可用目录，请核对 file_inventory.csv 或 groups")

@@ -5,8 +5,7 @@ Collects disk usage, system info, and per-directory size breakdowns for the
 hot spots that typically eat disk, and emits one JSON blob to stdout for Claude
 to interpret and classify. Auto-detects the OS and scans the right locations.
 
-STRICTLY READ-ONLY: only sizes/lists/reads metadata. Never creates, moves, or
-deletes anything.
+Scans only read metadata. --out writes the requested JSON report.
 
 Output shape (same on both OSes):
 {
@@ -19,9 +18,12 @@ Output shape (same on both OSes):
   "temp_artifacts": {dir, files: [{path, size_kb, size_h}], total_kb, total_h, rule}
 }
 """
+import argparse
+from collections import Counter
 import json
 import os
 import shutil
+import stat
 import sys
 import time
 import csv
@@ -59,30 +61,58 @@ def run(cmd, timeout=180):
         return ""
 
 
-def du_children(path, min_kb=51200, limit=40):
-    """Size every immediate child of `path` via du, sorted desc. macOS."""
-    if not os.path.isdir(path):
+def _mac_size(path, min_kb, issues, timeout=120):
+    """du can print a numeric subtotal even when part of the tree was unreadable."""
+    try:
+        proc = subprocess.run(["du", "-sk", path], capture_output=True, timeout=timeout,
+                              env=dict(os.environ, LC_ALL="C"))
+    except subprocess.TimeoutExpired:
+        issues["timeout"] += 1
+        return None
+    except OSError:
+        issues["failed"] += 1
+        return None
+    if proc.returncode or proc.stderr:
+        denied = b"Permission denied" in proc.stderr or b"Operation not permitted" in proc.stderr
+        issues["denied" if denied else "failed"] += 1
+        return None
+    match = re.match(rb"\s*(\d+)\s", proc.stdout)
+    if not match:
+        issues["failed"] += 1
+        return None
+    kb = int(match.group(1))
+    if kb >= min_kb:
+        return {"name": os.path.basename(path), "path": path, "size_kb": kb, "size_h": human(kb)}
+    return None
+
+
+def du_children(path, min_kb=51200, limit=40, *, issues=None):
+    """Size immediate children without accepting failed du subtotals."""
+    if issues is None:
+        issues = Counter()
+    if os.path.islink(path):
+        issues["links"] += 1
         return []
-    results = []
     try:
         entries = sorted(os.listdir(path))
+    except (FileNotFoundError, NotADirectoryError):
+        return []
     except PermissionError:
+        issues["denied"] += 1
         return [{"name": "(permission denied)", "path": path,
                  "size_kb": 0, "size_h": "?", "denied": True}]
+    except OSError:
+        issues["failed"] += 1
+        return []
+    results = []
     for name in entries:
-        if name in (".", ".."):
-            continue
         child = os.path.join(path, name)
         if os.path.islink(child):
+            issues["links"] += 1
             continue
-        out = run(["du", "-sk", child], timeout=120)
-        m = re.match(r"\s*(\d+)", out)
-        if not m:
-            continue
-        kb = int(m.group(1))
-        if kb < min_kb:
-            continue
-        results.append({"name": name, "path": child, "size_kb": kb, "size_h": human(kb)})
+        item = _mac_size(child, min_kb, issues)
+        if item:
+            results.append(item)
     results.sort(key=lambda r: r["size_kb"], reverse=True)
     return results[:limit]
 
@@ -108,21 +138,29 @@ MAC_DEV_CACHE_PATHS = [
 ]
 
 
-def dev_caches_macos():
+def dev_caches_macos(issues=None):
+    if issues is None:
+        issues = Counter()
     results = []
     for p in MAC_DEV_CACHE_PATHS:
         path = os.path.expanduser(p)
-        if not os.path.isdir(path):
+        if os.path.islink(path):
+            issues["links"] += 1
             continue
-        out = run(["du", "-sk", path], timeout=180)
-        m = re.match(r"\s*(\d+)", out)
-        if not m:
+        try:
+            mode = os.stat(path).st_mode
+        except (FileNotFoundError, NotADirectoryError):
             continue
-        kb = int(m.group(1))
-        if kb < 51200:
+        except PermissionError:
+            issues["denied"] += 1
             continue
-        results.append({"name": os.path.basename(path.rstrip("/")) or path,
-                        "path": path, "size_kb": kb, "size_h": human(kb)})
+        except OSError:
+            issues["failed"] += 1
+            continue
+        if stat.S_ISDIR(mode):
+            item = _mac_size(path, 51200, issues, timeout=180)
+            if item:
+                results.append(item)
     results.sort(key=lambda r: r["size_kb"], reverse=True)
     return results
 
@@ -144,22 +182,35 @@ def system_info_macos():
     except Exception:
         pass
     info["disk_total"], info["disk_used"], info["disk_free"] = total, used, free
-    dinfo = run(["diskutil", "info", "/"])
-    fs = re.search(r"File System Personality:\s*(.+)", dinfo)
-    info["filesystem"] = fs.group(1).strip() if fs else "APFS"
-    pm = re.search(r"Purgeable Space:\s*([\d.,]+ \w+)", dinfo)
+    info = device_info.enrich(info)
+    root = next((v for v in info.get("volumes", []) if v["mount"] == "/"), {})
+    info["filesystem"] = root.get("filesystem") or ""
+    info["disk_name"] = root.get("name") or "/"
+    pm = re.search(r"Purgeable Space:\s*([\d.,]+ \w+)", run(["diskutil", "info", "/"]))
     info["purgeable"] = pm.group(1).strip() if pm else ""
-    info["disk_name"] = "Macintosh HD"
-    info["disks"] = [{"name": "Macintosh HD", "total": total, "used": used, "free": free}]
-    return device_info.enrich(info)
+    info["disks"] = [{"name": info["disk_name"], "total": total, "used": used, "free": free}]
+    return info
 
 
 def scan_macos():
     system = system_info_macos()
-    groups = {}
+    groups, issues = {}, Counter()
     for key, path, floor in MAC_TARGETS:
-        groups[key] = dev_caches_macos() if key == "dev_caches" else du_children(path, min_kb=floor)
-    return system, groups
+        groups[key] = (dev_caches_macos(issues) if key == "dev_caches"
+                       else du_children(path, min_kb=floor, issues=issues))
+    # Targets overlap. A failed du invocation is not a count of distinct denied directories.
+    errors = [f"macOS 扫描{label} {issues[key]} 次，已排除对应的不完整结果"
+              for key, label in (("denied", "权限不足"), ("timeout", "超时"), ("failed", "失败"))
+              if issues[key]]
+    note = "macOS 用 du 统计指定位置的磁盘占用，按大小和数量筛选。未扫描区域大小未知。"
+    coverage = {
+        "method": "du", "drives": ["/"], "files_scanned": None,
+        "drives_detail": [{"drive": "/", "source": "du", "files": None, "denied": None,
+                           "status": "partial", "links_skipped": issues["links"], "errors": errors}],
+        "fallback_reasons": [], "denied_dirs": None, "errors": errors,
+        "partial": True, "complete": False, "note": note, "caveats": [note, *errors],
+    }
+    return system, groups, coverage
 
 
 # ======================================================================
@@ -925,7 +976,10 @@ def main():
     scan_id = "%s-%s" % (time.strftime("%Y%m%d%H%M%S"), os.urandom(3).hex())
     started_at = time.strftime("%Y-%m-%d %H:%M:%S")
     if sys.platform == "darwin":
-        system, groups = scan_macos()
+        ap = argparse.ArgumentParser(description="Read-only macOS storage scanner (du)")
+        ap.add_argument("--out", help="write scan JSON to file instead of stdout")
+        args = ap.parse_args()
+        system, groups, coverage = scan_macos()
         hierarchy = {
             "home": {"parent": None, "children": ["library", "downloads", "dev_caches"]},
             "library": {"parent": "home", "children": ["caches", "containers", "group_containers", "app_support"]},
@@ -943,14 +997,7 @@ def main():
             "scan_finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "system": system, "groups": groups, "_hierarchy": hierarchy,
-            "coverage": {"method": "du", "drives": ["/"],
-                         "files_scanned": None,
-                         "drives_detail": [{"drive": "/", "source": "du",
-                                            "files": None, "denied": None,
-                                            "status": "ok"}],
-                         "fallback_reasons": [], "denied_dirs": None,
-                         "errors": [], "partial": False, "complete": None,
-                         "note": "macOS 用 du 统计目标目录，非全盘文件清单"},
+            "coverage": coverage,
             "temp_artifacts": {"dir": _tf.gettempdir(), "files": [],
                                "total_kb": 0, "total_h": "0 KB",
                                "rule": "macOS 不生成 CSV；调用方保存的 scan JSON "
@@ -959,7 +1006,11 @@ def main():
                                "fresh": True, "note": "macOS 不生成 CSV 清单"},
             "scan_seconds": round(time.time() - started, 1),
         }
-        print(json.dumps(data, ensure_ascii=False, indent=2))
+        if args.out:
+            statefile.save_json(args.out, data)
+            print(f"scan written to {args.out}", file=sys.stderr)
+        else:
+            print(json.dumps(data, ensure_ascii=False, indent=2))
         return
     elif not sys.platform.startswith("win"):
         print(json.dumps({"error": "unsupported_platform", "platform": sys.platform,
@@ -970,7 +1021,6 @@ def main():
     # Windows CLI：scan.py [--drives C,D] [--source auto|everything|wiztree|walk]
     #              [--min-dir 10] [--big 100] [--cache 30] [--updater 30]
     #              [--ver 50] [--top 80] [--out FILE]
-    import argparse
     ap = argparse.ArgumentParser(
         description="Read-only Windows storage scanner (Everything / WizTree / walk)")
     ap.add_argument("--drives", default="", help="comma list e.g. C,D (default: all fixed drives)")
