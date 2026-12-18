@@ -134,6 +134,20 @@ class RulesTests(unittest.TestCase):
             (os.path.join(base, "App", "logs", "small.log"), 1024),
         ])
 
+    def test_windows_inventory_on_any_host(self):
+        write_csv(self.csv, [
+            (r"C:\App\plugins\update.zip", 2**20),
+            (r"C:\App\bin\1.0.1\client.exe", 2**20),
+            (r"C:\App\bin\1.0.2\client.exe", 2**20),
+            (r"C:\App\cabin\1.0.1\file.dat", 2**20),
+            (r"C:\App\cabin\1.0.2\file.dat", 2**20),
+        ])
+        r = run_script("rules.py", "--csv", self.csv)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        data = json.loads(r.stdout)
+        self.assertEqual(data["green_candidates"][0]["files"][0]["name"], "update.zip")
+        self.assertEqual([g["path"] for g in data["multi_version_groups"]], [r"C:\App\bin"])
+
     def test_groups_review_and_version_order(self):
         r = run_script("rules.py", "--csv", self.csv, "--min-mb", "1")
         self.assertEqual(r.returncode, 0, r.stderr)

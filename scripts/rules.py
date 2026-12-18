@@ -103,7 +103,6 @@ def main():
         print("没有可用的 CSV", file=sys.stderr)
         sys.exit(1)
     tree, direct = dsize_from_files(files)
-    U = os.path.expanduser("~")
 
     green_candidates = []      # 规则直接判绿的组
     review_candidates = []     # 需人工确认的组
@@ -114,9 +113,9 @@ def main():
     plugin_zips = defaultdict(int)   # plugins目录 -> 累计字节
     plugin_files = defaultdict(list)
     for p, sz in files:
-        d = os.path.dirname(p)
+        d = inventory.parent_of(p)
         if PLUGIN_CACHE_RE.search(d + "\\"):
-            fn = os.path.basename(p)
+            fn = inventory.base_of(p)
             if fn.endswith(".zip") or (fn.endswith("_download") and not fn.endswith(".json")):
                 if sz >= 2**20:  # 单文件 >= 1MB 才记
                     plugin_zips[d] += sz
@@ -136,8 +135,8 @@ def main():
     # 收集 bin 父目录 -> {版本: 大小}
     bins = defaultdict(dict)
     for d, sz in tree.items():
-        parent, base = os.path.split(d)
-        if SEMVER_RE.match(base) and parent.rstrip("\\").endswith("bin"):
+        parent, base = inventory.parent_of(d), inventory.base_of(d)
+        if SEMVER_RE.match(base) and inventory.base_of(parent).lower() == "bin":
             if sz >= min_b:
                 bins[parent][base] = sz
     for parent, vers in bins.items():

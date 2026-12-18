@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "scripts")
@@ -423,6 +424,28 @@ class InspectorTests(unittest.TestCase):
         out2 = inspector.cmd_risk([self.csv], self._budget(), path="C:\\Data", depth=2)
         by2 = {c["path"]: c for c in out2["children"]}
         self.assertEqual(by2["C:\\Data\\cache\\Code Cache"]["risk"], "low")
+
+    def test_inventory_does_not_resolve_paths_against_the_host(self):
+        with patch.object(inspector.safety, "protected_reason", side_effect=AssertionError):
+            for command in (inspector.cmd_types, inspector.cmd_big, inspector.cmd_caches,
+                            inspector.cmd_userdata, inspector.cmd_all):
+                command([self.csv], self._budget())
+            risk = inspector.cmd_risk([self.csv], self._budget(), path=r"C:\Data")
+        levels = {c["path"]: c["risk"] for c in risk["children"]}
+        self.assertEqual(levels[r"C:\Data\cache\Code Cache"], "low")
+        self.assertTrue(inspector.safety.inventory_reason(r"C:\Windows\Code Cache"))
+        self.assertTrue(inspector.safety.inventory_reason("/System/Code Cache"))
+        self.assertTrue(inspector.safety.inventory_reason("/Users/me/.ssh/Code Cache"))
+
+    def test_live_risk_retains_local_repository_check(self):
+        base = os.path.join(self.tmp, "project")
+        os.makedirs(os.path.join(base, ".git"))
+        child = os.path.join(base, "Code Cache")
+        os.makedirs(child)
+        write_csv(self.csv, [(os.path.join(child, "a.bin"), 1024)])
+        result = inspector.cmd_risk([self.csv], self._budget(), path=base, live=True)
+        self.assertEqual(result["children"][0]["risk"], "high")
+        self.assertTrue(result["live_check"]["exists"])
 
     def test_all_is_single_pass(self):
         b = self._budget()

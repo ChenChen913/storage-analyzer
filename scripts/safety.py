@@ -288,22 +288,8 @@ def _protected_posix(p, parts, low, check_repo=True):
     return _common_tail(p, parts, low, check_repo=check_repo)
 
 
-def protected_reason(path, repo_cache=None, check_repo=True):
-    """返回拒绝原因；None 表示不在高危保护范围内。
-
-    判断依据是「实际路径 + 所属应用 + 规则风险」，目录名只是其中一项：
-    盘符下一级系统目录、Program Files 系统子树、用户个人数据目录、应用核心数据
-    段、登录态文件名、凭据与源码仓库（向上找 .git）分别独立判断。
-
-    repo_cache：只用于批量分类（inspect / growth）。删除前的检查一律不传，
-    保证每次都按当前文件系统状态判断。"""
-    p = os.path.abspath(os.path.expanduser(str(path)))
-    drive, parts = _split(p)
-    low = _lower_parts(parts)
-
-    if not IS_WIN:
-        return _protected_posix(p, parts, low, check_repo=check_repo)
-
+def _windows_tree_reason(parts, low):
+    """Windows 目录结构规则。不得读取本机文件系统。"""
     # 1) 盘符根 / UNC 根
     if not parts:
         return "盘符根目录不允许删除"
@@ -345,6 +331,52 @@ def protected_reason(path, repo_cache=None, check_repo=True):
         i = low.index("appdata")
         if "windows" in low[i + 1:]:
             return "AppData 下的 Windows 系统配置目录不允许删除"
+
+    return None
+
+
+def inventory_reason(path):
+    """离线清单的风险提示。只看来源路径，不能替代执行前的本机检查。"""
+    from pathlib import PurePosixPath, PureWindowsPath
+
+    windows = not path.startswith("/") or path.startswith("//")
+    source = (PureWindowsPath if windows else PurePosixPath)(path)
+    parts = source.parts[1:] if source.anchor else source.parts
+    low = _lower_parts(parts)
+    if windows:
+        reason = _windows_tree_reason(parts, low)
+        if reason:
+            return reason
+        if tuple(low[-2:]) in BLOCKED_APP_ROOTS:
+            return "应用数据根目录不允许删除"
+    elif not parts or low[0] in POSIX_SYSTEM_ROOTS:
+        return "系统目录不允许删除"
+    elif low[0] in POSIX_CONTAINER_ROOTS and len(low) <= 2:
+        return "用户或卷根目录不允许删除"
+    elif low[0] in ("users", "home") and low[2:] == ["library"]:
+        return "Library 根目录不允许删除"
+    return _common_tail(path, parts, low, check_repo=False)
+
+
+def protected_reason(path, repo_cache=None, check_repo=True):
+    """返回拒绝原因；None 表示不在高危保护范围内。
+
+    判断依据是「实际路径 + 所属应用 + 规则风险」，目录名只是其中一项：
+    盘符下一级系统目录、Program Files 系统子树、用户个人数据目录、应用核心数据
+    段、登录态文件名、凭据与源码仓库（向上找 .git）分别独立判断。
+
+    repo_cache：只用于批量分类（inspect / growth）。删除前的检查一律不传，
+    保证每次都按当前文件系统状态判断。"""
+    p = os.path.abspath(os.path.expanduser(str(path)))
+    drive, parts = _split(p)
+    low = _lower_parts(parts)
+
+    if not IS_WIN:
+        return _protected_posix(p, parts, low, check_repo=check_repo)
+
+    reason = _windows_tree_reason(parts, low)
+    if reason:
+        return reason
 
     # 5c) 临时目录根本身（扫描中间产物也落在这里）
     try:

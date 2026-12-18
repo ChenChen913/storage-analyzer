@@ -117,8 +117,15 @@ def _identity(csvs):
     return out
 
 
+def _native_absolute(path):
+    # 外来路径不能按当前工作目录展开，即使请求了 --live。
+    return os.path.isabs(path) and (not safety.IS_WIN or bool(os.path.splitdrive(path)[0]))
+
+
 def _live_check(path):
     """Live Probe：只读校验路径当前状态。"""
+    if not _native_absolute(path):
+        return {"path": path, "exists": None, "error": "需要本机绝对路径"}
     try:
         st = os.lstat(path)
     except OSError as e:
@@ -149,7 +156,7 @@ _MISS = object()
 class _Acc:
     """所有维度共用一次 CSV 遍历，避免百万级清单被重复读 4-5 遍。"""
 
-    def __init__(self, top=25, min_mb=100.0, limit=50, *, offline=False):
+    def __init__(self, top=25, min_mb=100.0, limit=50, *, offline=True):
         self.offline = offline
         self.top = top
         self.limit = limit
@@ -169,7 +176,8 @@ class _Acc:
         hit = self._prot.get(d, _MISS)
         if hit is not _MISS:
             return hit
-        reason = safety.protected_reason(p, repo_cache=self._repo_cache)
+        reason = (safety.protected_reason(p, repo_cache=self._repo_cache)
+                  if _native_absolute(p) else None)
         self._prot[d] = reason
         return reason
 
@@ -324,8 +332,8 @@ def cmd_big(csvs, budget, min_mb=100.0, limit=50, **_):
     return acc.big_result()
 
 
-def cmd_userdata(csvs, budget, limit=200, **_):
-    acc = _Acc(limit=limit)
+def cmd_userdata(csvs, budget, limit=200, live=False, **_):
+    acc = _Acc(limit=limit, offline=not live)
     for p, sz in _rows(csvs, budget):
         acc.add(p, sz)
     return acc.userdata_result()
@@ -411,9 +419,8 @@ def cmd_risk(csvs, budget, path, depth=2, limit=50, live=False):
     kids = _descendants(tree, idx, base, depth, limit=limit)
     out = []
     for child, sz in kids:
-        # 分析别的机器导出的清单时，路径在本机不存在，不能用本机的 .git 祖先判；
-        # 词法上仍能识别用户数据目录。
-        reason = safety.protected_reason(child, check_repo=os.path.exists(child))
+        local = live and _native_absolute(child)
+        reason = safety.protected_reason(child) if local else safety.inventory_reason(child)
         if not reason:
             uda = inventory.user_data_dir_name(child)
             if uda:
@@ -434,7 +441,7 @@ def cmd_risk(csvs, budget, path, depth=2, limit=50, live=False):
             "path": child, "bytes": sz, "risk": level, "reasons": why,
             "category": cat, "evidence": evidence, "confidence": conf,
             "depth": _rel_depth(base, child),
-            "is_link": safety.is_reparse_point(child) if live else None,
+            "is_link": safety.is_reparse_point(child) if local else None,
         })
     result = {"path": base, "children": out, "truncated": len(kids) > limit,
               "depth": depth,
@@ -468,10 +475,10 @@ def cmd_denied(scan_json, budget):
 
 def cmd_all(csvs, budget, top=25, min_mb=100.0, limit=50, live=False):
     """单次遍历同时产出五类结果（app_profile 复用同一条行流）。"""
-    return summarize(_rows(csvs, budget), top, min_mb, limit)
+    return summarize(_rows(csvs, budget), top, min_mb, limit, offline=not live)
 
 
-def summarize(rows, top=25, min_mb=100.0, limit=50, *, offline=False):
+def summarize(rows, top=25, min_mb=100.0, limit=50, *, offline=True):
     """Consume a row stream once. Offline imports must not probe source paths."""
     acc = _Acc(top=top, min_mb=min_mb, limit=limit, offline=offline)
     apps = inventory.app_profile(acc.feed(rows),
@@ -490,7 +497,7 @@ COMMANDS = {
     "types": lambda a, b: cmd_types(a.csv, b, top=a.top),
     "big": lambda a, b: cmd_big(a.csv, b, min_mb=a.min_mb, limit=a.limit),
     "apps": lambda a, b: cmd_apps(a.csv, b, min_mb=a.min_mb),
-    "userdata": lambda a, b: cmd_userdata(a.csv, b, limit=a.limit),
+    "userdata": lambda a, b: cmd_userdata(a.csv, b, limit=a.limit, live=a.live),
     "caches": lambda a, b: cmd_caches(a.csv, b, limit=a.limit),
     "tree": lambda a, b: cmd_tree(a.csv, b, path=a.path, depth=a.depth,
                                   limit=a.limit, min_mb=a.min_mb, live=a.live),
