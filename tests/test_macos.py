@@ -104,6 +104,19 @@ class MacInventoryTests(unittest.TestCase):
         self.assertEqual(self.draft(minimum=100)["yellow"], [])
         self.assertEqual(self.draft(minimum=100)["coverage"]["files_scanned"], 2)
 
+    @unittest.skipIf(os.name == "nt", "Windows filenames exclude quotes and newlines")
+    def test_csv_preserves_quotes_and_line_breaks(self):
+        special = self.root / '合并,"样例"\r\n下一行.txt'
+        special.write_bytes(b"data")
+        target = self.tmp / "records.csv"
+        data = self.draft(inventory_out=target)
+        stats = {}
+        rows = dict(cli.inventory.iter_rows_counted(target, stats))
+        self.assertEqual(stats["malformed"], 0)
+        self.assertEqual(len(rows), data["coverage"]["files_scanned"])
+        self.assertEqual(rows[str(special)], 4)
+        self.assertEqual(rows, dict(cli.inventory.iter_rows(target)))
+
     def test_volume_grouping_and_nested_roots(self):
         other = self.tmp / "外接盘"
         other.mkdir()
@@ -117,6 +130,19 @@ class MacInventoryTests(unittest.TestCase):
             mac_inventory.collect([self.root, self.folder], {})
         with self.assertRaises(ValueError):
             mac_inventory.collect([self.file], {})
+
+    def test_overlapping_roots_and_export_through_case_alias(self):
+        alias = self.root.with_name(self.root.name.swapcase())
+        if not alias.exists() or not alias.samefile(self.root):
+            self.skipTest("case-sensitive test volume")
+        for roots in ([self.root, alias / self.folder.name], [alias / self.folder.name, self.root]):
+            with self.assertRaises(ValueError):
+                mac_inventory.collect(roots, {})
+        with self.assertRaises(ValueError):
+            self.draft(inventory_out=alias / "loop.csv")
+        self.assertFalse((self.root / "loop.csv").exists())
+        _, coverage, _ = mac_inventory.collect([alias, self.root], {})
+        self.assertEqual(coverage["files_scanned"], 2)
 
     def test_history_compares_same_roots_and_common_items_only(self):
         first = self.draft()

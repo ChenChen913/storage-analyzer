@@ -14,6 +14,7 @@
 
 CSV 格式：`"路径",大小`（Everything / WizTree / walk 导出统一格式，无表头）。
 """
+import csv
 import glob
 import os
 import re
@@ -107,54 +108,32 @@ def user_data_dir_name(d):
 # ---------------------------------------------------------------------------
 
 
-def _parse_line(line):
-    """单行 -> (路径, 大小)；畸形行返回 None。"""
-    line = line.rstrip("\r\n")
-    if not line:
-        return None
-    try:
-        if line.startswith('"'):
-            idx = line.rfind('",')
-            if idx < 0:
-                return None
-            p = line[1:idx].replace('""', '"')
-            sz = int(line[idx + 2:])
-        else:
-            p, sz = line.rsplit(",", 1)
-            sz = int(sz)
-        if sz < 0 or sz >= 2 ** 63:
-            sz = 0  # 占位/未知大小，不参与统计
-        return p, sz
-    except (ValueError, IndexError):
-        return None
-
-
 def iter_rows(csv_path):
-    """流式解析 `'"路径",大小'` CSV。
-
-    - utf-8-sig：Everything 导出的 CSV 常带 BOM，按固定列偏移截取路径时 BOM 会顶掉
-      开头的引号，导致同一个目录被拆成两个键（实战表现为同组缓存被拆散、漏删）。
-    - 清洗 2**64-1（Everything 未知大小占位）、负值、畸形行。
-    - 引号内 `""` 还原成 `"`（Windows 路径本身不含引号，但导出器会转义）。
-    """
-    with open(csv_path, "r", encoding="utf-8-sig", errors="replace") as f:
-        for line in f:
-            row = _parse_line(line)
-            if row is not None:
-                yield row
+    """按 CSV 记录读取，保留带逗号、双引号、回车或换行的文件名。"""
+    yield from iter_rows_counted(csv_path, {})
 
 
 def iter_rows_counted(csv_path, stats):
-    """同 iter_rows，但把畸形行数记进 stats['malformed']（供 inspect 做错误统计）。"""
+    """同时统计无效记录。Windows 导出的清单可带 BOM，空白行不算错误。"""
     stats.setdefault("malformed", 0)
-    with open(csv_path, "r", encoding="utf-8-sig", errors="replace") as f:
-        for line in f:
-            row = _parse_line(line)
-            if row is None:
-                if line.strip():
-                    stats["malformed"] += 1
+    with open(csv_path, "r", encoding="utf-8-sig", errors="replace", newline="") as f:
+        reader = csv.reader(f, strict=True)
+        while True:
+            try:
+                fields = next(reader)
+                if not fields or (len(fields) == 1 and not fields[0].strip()):
+                    continue
+                if len(fields) < 2:
+                    raise ValueError("missing size")
+                # Some legacy producers did not quote paths containing commas.
+                path = fields[0] if len(fields) == 2 else ",".join(fields[:-1])
+                size = int(fields[-1])
+            except StopIteration:
+                return
+            except (ValueError, csv.Error):
+                stats["malformed"] += 1
                 continue
-            yield row
+            yield path, size if 0 <= size < 2 ** 63 else 0  # 未知大小占位
 
 
 def resolve_csvs(arg_csv):

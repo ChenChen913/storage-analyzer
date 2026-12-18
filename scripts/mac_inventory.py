@@ -12,21 +12,34 @@ import time
 import inspector
 
 
+def _identity(meta):
+    return meta.st_dev, meta.st_ino
+
+
+def _parents(path):
+    # APFS can resolve differently cased or Unicode-normalized names to one
+    # directory. Compare filesystem identities without folding case on other volumes.
+    return {_identity(parent.stat()) for parent in path.parents}
+
+
 def _roots(paths):
     roots = []
+    selected, ancestors = set(), set()
     for raw in paths:
         path = Path(raw).expanduser()
         if path.is_symlink() or not path.is_dir():
             raise ValueError(f"请选择可访问的真实目录，不能使用文件或符号链接：{path}")
         path = path.resolve(strict=True)
         info = path.stat()
-        for prior, meta in roots:
-            if (info.st_dev, info.st_ino) == (meta.st_dev, meta.st_ino):
-                break
-            if path in prior.parents or prior in path.parents:
-                raise ValueError("扫描根目录不能相互包含，请只选上级目录或分别扫描")
-        else:
-            roots.append((path, info))
+        identity = _identity(info)
+        if identity in selected:
+            continue
+        parents = _parents(path)
+        if identity in ancestors or not selected.isdisjoint(parents):
+            raise ValueError("扫描根目录不能相互包含，请只选上级目录或分别扫描")
+        selected.add(identity)
+        ancestors.update(parents)
+        roots.append((path, info))
     if not roots:
         raise ValueError("需要至少一个目录")
     return roots
@@ -131,8 +144,10 @@ def collect(paths, system, *, minimum=0, top=40, inventory_out=None):
         raise ValueError("--min-mb 不能为负，--top 必须大于零")
     roots = _roots(paths)
     if inventory_out:
-        output = Path(inventory_out).expanduser().resolve()
-        if any(root in output.parents for root, _ in roots):
+        output = Path(inventory_out).expanduser()
+        output = output.parent.resolve(strict=True) / output.name
+        parents = _parents(output)
+        if any(_identity(meta) in parents for _, meta in roots):
             raise ValueError("请把 --inventory-out 放在扫描范围以外")
         stream = open(output, "x", encoding="utf-8", newline="",
                       opener=lambda path, flags: os.open(path, flags, 0o600))
