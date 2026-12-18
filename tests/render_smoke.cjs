@@ -32,7 +32,7 @@ function el(id) {
 const sandbox = {
   addEventListener() {}, location: {hash: ''},
   document: {
-    documentElement: {dataset: {}, outerHTML: html},
+    documentElement: {dataset: {}, outerHTML: html.replace('__REPORT_DATA__', '{"original":"source-private-435"}')},
     getElementById: id => el(id),
     addEventListener() {},
     querySelectorAll() { return []; },
@@ -72,6 +72,36 @@ if (html.includes('name="storage-report" content="v4"')) {
   }
   assert.ok(run("deviceOf({system:{os:'macOS 15',model_identifier:'Mac14,2'}}).title").includes('MacBook Air'));
   assert.equal(run("deviceOf({system:{os:'Ubuntu 24.04'}}).platform"), 'ubuntu');
+  const original = run("JSON.stringify(data)");
+  const exported = run(`(() => {
+    const marker='private-canary-435';
+    const raw={...data, system:{user:marker,home:marker,volumes:[{name:marker}]},
+      comparison:{rows:[{path:marker}]},notices:[marker],inspection:{files:[marker]},
+      coverage:{roots:[{path:marker}]},scan_id:marker,summary:{overview:marker},
+      ledger:{...data.ledger,coverage:{...data.ledger.coverage,errors:[marker]}},
+      green:data.green.map(i=>({...i,path:marker,name:marker,kind:'file',trash_paths:[marker],
+        exec_status:'likely_available',kill_processes:[marker],note:marker,extra:{id:marker}}))};
+    return portableHTML(sharedReport(raw));
+  })()`);
+  for(const marker of ['source-private-435','private-canary-435','Chrome'])assert.ok(!exported.includes(marker));
+  const shared=JSON.parse(exported.match(/<script id="analysis"[^>]*>([\s\S]*?)<\/script>/)[1]);
+  assert.equal(shared.redacted,true);
+  assert.equal(shared.ledger.candidate_total.value,JSON.parse(original).ledger.candidate_total.value);
+  assert.equal(run("JSON.stringify(data)"),original);
+  sandbox.shared=shared;
+  run("render(shared)");
+  assert.ok(el('share').hidden && el('device').hidden && el('diskDetails').hidden);
+  assert.ok(el('rows').innerHTML.includes('文件 001'));
+  assert.equal(run('whole.some(canTry)'),false);
+  assert.ok(run("!portableHTML({name:'</script><b>'}).includes('</script><b>')"));
+  run(`render({...data,redacted:false,coverage:{scope:'mac_roots',top:1,min_bytes:0,
+    roots:[{path:'/<sample>',drive:'/',status:'partial',truncated:true,files:2}]}})`);
+  assert.ok(el('diskCaution').textContent.includes('已读 2 个文件'));
+  assert.ok(el('diskCaution').textContent.includes('部分范围未能读取'));
+  assert.ok(el('diskCaution').textContent.includes('已截断'));
+  assert.ok(run('scanDetails()').includes('&lt;sample&gt;'));
+  assert.ok(run("activeVolume=1;scopeNotes({key:'/Volumes/unread'},false)").includes('未扫描此卷内容'));
+  assert.equal(el('device').hidden,false);
   run("render({...data,green:[],yellow:[],red:[],system:{}})");
   assert.equal(el('count').textContent, 0);
   assert.ok(!el('empty').hidden);

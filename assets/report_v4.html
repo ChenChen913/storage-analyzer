@@ -728,6 +728,7 @@ header>.wrap{gap:0}
         <div class="menu" id="exportMenu" hidden>
           <div class="menuCaption">导出报告</div>
           <button class="action" id="html"><span class="optionIcon"><i data-icon="page"></i></span><span class="optionText"><b>完整网页</b><small>HTML · 当前设备的完整报告</small></span></button>
+          <button class="action" id="share"><span class="optionIcon"><i data-icon="lock"></i></span><span class="optionText"><b>导出脱敏副本</b><small>HTML · 隐藏路径、设备和备注</small></span></button>
           <button class="action" id="csv"><span class="optionIcon"><i data-icon="table"></i></span><span class="optionText"><b>目录清单</b><small id="csvInfo">CSV · 当前筛选结果</small></span></button>
           <button class="action" id="print"><span class="optionIcon"><i data-icon="print"></i></span><span class="optionText"><b>打印或另存为 PDF</b><small>保留当前视图和列表页</small></span></button>
         </div>
@@ -751,14 +752,14 @@ header>.wrap{gap:0}
         <svg class="waves" id="waves" aria-hidden="true" viewBox="0 0 520 300" preserveAspectRatio="none"></svg>
         <div class="pair">
           <h2 class="row"><i data-icon="drive"></i><span id="drive"></span><span class="fs" id="fs"></span></h2>
-          <button class="link" data-panel="disk">磁盘详情<i data-icon="out"></i></button>
+          <button id="diskDetails" class="link" data-panel="disk">磁盘详情<i data-icon="out"></i></button>
         </div>
         <div class="gaugebox">
           <div class="gauge" id="gauge"></div>
           <div class="cap">
-            <p>总容量</p>
+            <p id="capacityLabel">总容量</p>
             <strong id="total"></strong>
-            <div class="capacity-lines">
+            <div class="capacity-lines" id="capacityLines">
               <div class="pair"><span class="row"><i class="dot" style="color:#51ebc4"></i>已用空间</span><b id="used"></b></div>
               <div class="pair"><span class="row"><i class="dot" style="color:#648389"></i>可用空间</span><b id="free"></b></div>
             </div>
@@ -966,14 +967,19 @@ function renderDisks(){
   const fallback=activeVolume===-1&&!v?volumes[0]:null,focus=v||fallback;
   const use=percentage(focus);
   $('drive').textContent=activeVolume===-2?'未归属目录':diskLabel(focus);
+  if(data.redacted)$('drive').textContent='脱敏副本';
   $('drive').title=$('drive').textContent;
   const info=focus===total&&multiple?volumes.length+' 个卷':focus?.fs||'';
   $('fs').hidden=!info;$('fs').textContent=info;
-  $('total').innerHTML=fmt(focus?.total).replace(/\s([A-Z]+)$/i,' <small>$1</small>');
+  $('diskDetails').hidden=$('capacityLines').hidden=$('gauge').hidden=!!data.redacted;
+  $('capacityLabel').textContent=data.redacted?'已统计候选量':'总容量';
+  const amount=data.redacted?data.ledger.candidate_total.value:focus?.total;
+  $('total').innerHTML=fmt(amount).replace(/\s([A-Z]+)$/i,' <small>$1</small>');
   $('used').textContent=fmt(focus?.used);$('free').textContent=fmt(focus?.free);
   $('gauge').innerHTML=ring(use);
-  $('diskCaution').hidden=!fallback;
-  $('diskCaution').textContent=fallback?'容量仅显示首个卷，目录包含所有卷。共享空间或未知容量不合计。':'';
+  const caution=scopeNotes(focus,fallback);
+  $('diskCaution').hidden=!caution;
+  $('diskCaution').textContent=caution;
   const choice=(id,title,volume)=>{
     const pct=percentage(volume);
     const fill=known(pct)?Math.min(pct,100):0;
@@ -990,6 +996,40 @@ function renderDisks(){
   $('scope').hidden=activeVolume===-1;
   $('scope').title='清除磁盘筛选';
 }
+function scopeNotes(focus,fallback){
+  const c=data.coverage||{};
+  if(data.redacted)return '脱敏副本 · 已隐藏磁盘和设备信息';
+  const notes=[];
+  if(fallback)notes.push('仅显示首卷容量，共享空间或未知容量不合计。');
+  const scoped=c.scope==='mac_roots';
+  if(scoped||c.scope==='mac_summary'){
+    if(activeVolume>=0&&!volumeCoverage(focus))notes.push('仅采集卷容量，未扫描此卷内容。');
+    else if(scoped){
+      const roots=list(c.roots).filter(r=>activeVolume<0||mountKey(r.drive)===focus?.key);
+      const count=roots.reduce((n,r)=>n+(known(r.files)?r.files:0),0);
+      notes.push('已选 '+roots.length+' 个目录 · 已读 '+count.toLocaleString()+' 个文件 · 逻辑大小');
+      if(roots.some(r=>r.status!=='ok'))notes.push('部分范围未能读取。');
+      if(roots.some(r=>r.truncated))notes.push('明细已截断。');
+    }else notes.push('指定位置摘要 · 按磁盘占用筛选，未覆盖全盘。');
+  }
+  return notes.join(' ');
+}
+function scanDetails(){
+  const c=data.coverage||{};
+  if(c.scope!=='mac_roots'&&c.scope!=='mac_summary')return '';
+  const selected=c.scope==='mac_roots';
+  const roots=list(selected?c.roots:c.targets);
+  return '<h3>扫描范围</h3>'+roots.map(r=>{
+    const top=selected?c.top:r.top;
+    const rows=[['位置',r.path||list(r.paths).join('、')],
+      ['读取情况',lookup({ok:'已读取',partial:'部分读取',skipped:'已跳过'},r.status,'未知')],
+      ['明细门槛',fmt(selected?c.min_bytes:r.min_bytes)],
+      ['明细上限',(known(top)?top+' 项':'不限')+(r.truncated?' · 已截断':'')]];
+    if(selected)rows.push(['已读文件',r.files],['已读逻辑大小',fmt(r.logical_bytes)],
+      ['跳过链接',r.links_skipped],['跳过挂载点',r.mounts_skipped],['拒绝访问',r.denied],['其他失败',r.failed]);
+    return pairs(rows);
+  }).join('');
+}
 function diskPanel(){
   const s=data.system;
   const rows=volumes.map((d,index)=>{
@@ -1002,7 +1042,7 @@ function diskPanel(){
         ['读取文件',known(health.files)?health.files.toLocaleString():'未知'],['拒绝访问',deniedText(health.denied,health.source)],['清单来源',health.source||'未记录']);
       if(known(health.links_skipped))detail.push(['跳过的链接',health.links_skipped.toLocaleString()]);
       if(!scopeCovered(index))detail.push(['目录范围',health.limited?'普通权限，受保护目录可能漏计':'未确认完整覆盖']);
-    }else if(!scopeCovered(index))detail.push(['目录范围','未确认完整覆盖']);
+    }else if(!scopeCovered(index))detail.push(['目录范围',data.coverage?.scope?.startsWith('mac_')?'仅有容量信息，未扫描内容':'未确认完整覆盖']);
     return `<section class="volumeInfo"><button class="pair" data-volume="${index}"><b>${esc(diskLabel(d))}</b>
       <span class="link">查看目录 ${icon('right')}</span></button>
       <div class="track"><i style="--color:${pct>=90?'#eaa936':'var(--teal)'};width:${pct??0}%"></i></div>${pairs(detail)}
@@ -1085,6 +1125,9 @@ const colors=['#578ef0','#10b89b','#efa645','#9475e8','#309ec2','#cf7688'];
 let data,items,historyRows,mode,filtered,sortKey,descending,page,toastTimer;
 const perPage=10;
 function folder(item){
+  if(item.item?.kind==='file')return `<svg aria-hidden="true" viewBox="0 0 38 38" style="color:${item.color}">
+    <path fill="currentColor" d="M8 3h14l9 9v20q0 3-3 3H10q-3 0-3-3V6q0-3 3-3Z"/>
+    <path fill="#fff" opacity=".65" d="M22 3v9h9z"/><path d="M13 19h12m-12 5h9" stroke="#fff" stroke-width="2"/></svg>`;
   const mark=[
     'M13 19h12v9H13zm-1-2h14m-9 6h4',
     'm16 19-4 4 4 4m6-8 4 4-4 4m-2-9-2 10',
@@ -1440,6 +1483,7 @@ function deviceOf(report){
 function renderDevice(){
   const d=deviceOf(data);
   $('device').innerHTML=`${d.logo}<span class="optionText"><b>${esc(d.title)}</b><small class="os ${d.platform}">${svgMark(d.platform)}<span>${esc(d.os)}</span></small></span>${icon('right')}`;
+  $('device').hidden=!!data.redacted;
   $('device').title=d.title+' · '+d.os+' · 查看设备信息';
 }
 function start(){render(JSON.parse($('analysis').textContent))}
@@ -1460,9 +1504,10 @@ function outdated(){
   const time=stamp?Date.parse(String(stamp).replace(' ','T')):NaN;
   return Date.now()-time>86400000||list(data.notices).some(n=>String(n).includes('超过 24 小时'));
 }
-const canTry=r=>!outdated()&&r.t==='green'&&r.state==='likely_available'&&r.item.ledger_status==='counted'&&
+const canTry=r=>!data.redacted&&!outdated()&&r.t==='green'&&r.state==='likely_available'&&r.item.ledger_status==='counted'&&
   !list(r.item.kill_processes).length&&!r.item.needs_close_app&&!r.item.needs_reboot&&!list(r.item.blocking_processes).length&&r.item.permission_status!=='blocked';
 function nextAction(r){
+  if(data.redacted)return ['lock','仅供查看',''];
   if(r.t==='red')return ['lock','请保留','stop'];
   if(r.state==='user_keep')return ['keep','已决定保留','keep'];
   if(r.item.ledger_status==='pending')return ['info','先核对范围',''];
@@ -1475,6 +1520,7 @@ function nextAction(r){
   return canTry(r)?['check','可尝试清理','positive']:['unknown','先检查状态',''];
 }
 function suggestion(r){
+  if(data.redacted)return '此副本已隐藏原始路径。请以本机原始报告为准。';
   const i=r.item;
   if(r.t==='red')return i.indirect_release||'不要直接删除。请保留原文件，使用应用或系统提供的管理功能。';
   if(r.state==='user_keep')return '本轮按之前的决定保留。';
@@ -1525,7 +1571,7 @@ function updateFilters(match){
     b.setAttribute('aria-pressed',(forTier?tier:status)===v);
     b.querySelector('small').textContent=items.filter(r=>match(r,forTier?v:tier,forTier?status:v)).length;
   });
-  $('listTitle').textContent=tier?zones[tier]+'明细':'目录明细';
+  $('listTitle').textContent=tier?zones[tier]+'明细':whole.some(r=>r.item.kind==='file')?'文件与目录':'目录明细';
   const n=items.filter(r=>canTry(r)&&match(r,'green','')).length;
   $('readyOnly').hidden=tier!=='green'||!!status||(!readyOnly&&!n);
   $('readyOnly').setAttribute('aria-pressed',readyOnly);
@@ -1565,7 +1611,9 @@ function render(report){
   unassigned=volumes.length>0&&whole.some(r=>r.vol===-2);
   const cov=data.ledger.coverage;
   const when=data.scan_finished_at||data.times?.scan_finished_at;
-  $('sample').hidden=!outdated();
+  $('sample').textContent=data.redacted?'脱敏副本':'历史快照';
+  $('sample').hidden=!data.redacted&&!outdated();
+  $('share').hidden=!!data.redacted;
   $('meta').innerHTML=`<span>${icon('calendar')}${esc(when||'扫描时间未知')}</span>
     <span>${icon('clock')}耗时 ${known(data.scan_seconds)?dim(data.scan_seconds)+' 秒':'未知'}</span>
     <span class="${cov.status==='complete'?'ok':''}">${icon(cov.status==='complete'?'check':'info')}${lookup(coverageLabels,cov.status,'覆盖未知')}</span>`;
@@ -1607,7 +1655,8 @@ function renderChart(which,p=0){
   chartPage=Math.max(0,Math.min(p,pages-1));
   const start=chartPage*per,top=ranking.slice(start,start+per);
   const max=Math.max(1,...top.map(r=>Math.abs(r[key])));
-  $('chartTitle').textContent=grow?(top.some(r=>r.delta<0)?'目录变化排行':'目录增长排行'):'目录占用排行';
+  const subject=whole.some(r=>r.item.kind==='file')?'':'目录';
+  $('chartTitle').textContent=subject+(grow?(top.some(r=>r.delta<0)?'变化排行':'增长排行'):'占用排行');
   $('chartRows').classList.toggle('few',top.length>0&&top.length<4);
   $('chartRows').innerHTML=top.map((r,i)=>{
     const width=Math.abs(r[key])/max*100;
@@ -1732,14 +1781,14 @@ function renderList(){
   $('count').textContent=filtered.length;
   $('rows').innerHTML=filtered.slice(page*perPage,(page+1)*perPage).map(r=>`<tr data-entry="${r.id}">
     <td><button class="entry row" style="width:100%" title="${esc(r.item.path)}">${folder(r)}
-      <span class="ellipsis"><b>${esc(r.name)}</b><small>${esc(r.item.path)}</small></span></button></td>
+      <span class="ellipsis"><b>${esc(r.name)}</b><small>${r.item.kind==='file'?'文件 · ':r.item.kind==='directory'?'目录 · ':''}${esc(r.item.path)}</small></span></button></td>
     <td class="amount">${fmt(r.bytes)}</td><td>${deltaHTML(r.delta)}</td>
     <td><span class="pill ${r.t}"><i class="dot"></i>${tierLabels[r.t]}</span></td>
     <td><span class="state row ${nextAction(r)[2]}" title="执行状态 · ${states[r.state]}">${icon(nextAction(r)[0])}${nextAction(r)[1]}</span></td>
     <td>${icon('right','arrow')}</td>
   </tr>`).join('');
   $('empty').hidden=!!filtered.length;
-  $('empty').innerHTML=items.length?'没有匹配的目录　<button class="link" id="reset">清除条件</button>':'当前范围没有目录记录，无法据此判断是否可清理。';
+  $('empty').innerHTML=items.length?'没有匹配的项目　<button class="link" id="reset">清除条件</button>':'当前范围没有符合条件的项目，请查看扫描范围和读取情况。';
   const partial=filtered.length!==items.length;
   const subtotal=filtered.filter(r=>r.t!=='red'&&r.item.ledger_status==='counted'&&known(r.bytes)).reduce((n,r)=>n+r.bytes,0);
   $('summary').innerHTML=tier==='red'?`红灯区 ${filtered.length} 项 · 不计入清理候选`:`${partial?`已筛选 ${filtered.length} 项 · 候选小计 <b>${fmt(subtotal)}</b>　/　`:`共 ${items.length} 项　·　`}候选总量 <b>${candidateSize()}</b>`;
@@ -1767,15 +1816,15 @@ function showEntry(id){
   const reason=[profile,i.why_manual,i.why_keep===suggestion(r)?'':i.why_keep,i.risk,extra,
     i.indirect_release!==suggestion(r)?i.indirect_release:'',i.auto_reclaim,i.open_note,
     apps.length?'需先退出 '+apps.join('、'):'',...list(i.exec_caveats)];
-  const detail=[['磁盘',volumes[r.vol]?.name],['文件数',known(i.files)?i.files.toLocaleString('zh-CN'):null],
+  const detail=[['类型',i.kind==='file'?'文件':'目录'],['磁盘',volumes[r.vol]?.name],['文件数',known(i.files)?i.files.toLocaleString('zh-CN'):null],
     ['磁盘分配',known(i.allocated_bytes)?fmt(i.allocated_bytes):null],['最近修改',i.modified_at||i.last_modified],
     ['历史标记',lookup({new:'新发现',resurrected:'清理后再次出现'},i.history,'')],['最近活跃',i.last_active],
     ['执行可信度',lookup({high:'高',medium:'中',low:'低'},i.exec_confidence,'未知')]].filter(x=>x[1]);
   const info=[...detail,['当前占用',fmt(r.bytes)],['上次占用',fmt(h?.before_bytes)],['较上次变化',known(r.delta)?signed(r.delta):'无法比较'],
     ['清理分级',tierLabels[r.t]],['执行状态',states[r.state]],['统计口径',r.t==='red'?'不计入候选':ledger]];
-  show('目录详情',`<div class="feature">${folder(r)}<div><b>${esc(r.name)}</b><p id="copyText">${esc(i.path)}</p></div></div>
+  show(i.kind==='file'?'文件详情':'目录详情',`<div class="feature">${folder(r)}<div><b>${esc(r.name)}</b><p id="copyText">${esc(i.path)}</p></div></div>
     <div class="advice ${r.t}"><b><i class="dot"></i>${zones[r.t]} · ${nextAction(r)[1]}</b>${esc(suggestion(r))}</div>
-    <button class="btn" id="copy" ${i.path?'':'disabled'}>${icon('copy')}复制路径</button>
+    <button class="btn" id="copy" ${i.path&&!data.redacted?'':'disabled'}>${icon('copy')}复制路径</button>
     <h3>判断依据</h3>${notes([...new Set(reason)])||notes(['报告未提供更多判断依据。'])}
     ${pairs(info)}
     ${list(i.commands).length?'<h3>参考命令</h3>'+notes(['请先核对命令用途和目标。此页不会执行命令。'])+
@@ -1793,7 +1842,7 @@ function showPanel(type){
   if(type==='disk')return diskPanel();
   if(type==='ranking')return rankingPanel();
   if(type==='chart'){
-    show('目录排行说明',notes(['增长量取同一目录本轮与上轮的逻辑大小之差。当前占用展示本轮逻辑大小。每组最多列出五项，可翻页或打开完整排行。','条形长度按当前组最大绝对值缩放。目录存在包含关系时，大小不能直接相加。',data.comparison?.note])+
+    show('目录排行说明',notes([data.coverage?.method==='du'?'展示本轮分配空间估算值，未推算跨轮增长。':'增长量取同一项目本轮与上轮的逻辑大小之差。每组最多列出五项，可翻页或打开完整排行。','条形长度按当前组最大绝对值缩放。目录存在包含关系时，大小不能直接相加。',data.comparison?.note])+
       pairs([['统计范围',viewName()],['上次扫描',data.comparison?.from||'未记录'],['本次扫描',data.scan_finished_at],['可比较目录',historyRows.length+' 项']])+
       (ranking.length?'<button class="link" data-panel="ranking">浏览完整排行</button>':'')+
       (scopedRows(list(data.comparison?.rows)).length?'<h3>历史明细</h3><div id="pastRows"></div><button class="link" id="morePast">显示更多</button>':''));
@@ -1820,7 +1869,7 @@ function showPanel(type){
       notes(['移至回收站后，原路径减少量与磁盘可用空间变化可能不同。',ba?.note,ba?.actual_released_note,...list(l.errors)]));
   }else{
     show('扫描详细记录',pairs([['扫描编号',data.scan_id],['设备',deviceOf(data).title],['环境采集',t.env_captured_at||'未记录'],['清单分析',data.inspection_time||'未记录'],['清理执行',t.cleanup_executed_at||'未记录'],['开始时间',t.scan_started_at],['结束时间',t.scan_finished_at],['报告生成',data.generated_at||t.report_generated_at],['扫描覆盖',lookup(coverageLabels,c.status,'未知')],['拒绝访问',deniedText(c.denied_dirs,c.method)],['数据来源',c.method],['探测时间',t.probe_assessed_at||'未探测'],['复扫时间',t.rescan_at||'未复扫']])+
-      '<h3>注意事项</h3>'+notes([...new Set([...list(data.notices),...list(c.caveats),...list(data.denied),...list(data.coverage?.errors),...list(data.ledger.errors),...list(data.inspection_warnings),data.summary?.overview])]));
+      scanDetails()+'<h3>注意事项</h3>'+notes([...new Set([...list(data.notices),...list(c.caveats),...list(data.denied),...list(data.coverage?.errors),...list(data.ledger.errors),...list(data.inspection_warnings),data.summary?.overview])]));
   }
 }
 let openMenu='';
@@ -1904,15 +1953,46 @@ function escapeCSV(s){
   return '"'+safe.replaceAll('"','""')+'"';
 }
 $('csv').onclick=()=>{
-  const csv=[['目录','路径','当前字节数','变化字节数','清理分级','执行状态','操作建议'],...filtered.map(r=>[r.name,r.item.path,r.bytes,r.delta,tierLabels[r.t],states[r.state],nextAction(r)[1]])];
+  const csv=[['名称','路径','当前字节数','变化字节数','清理分级','执行状态','操作建议'],...filtered.map(r=>[r.name,r.item.path,r.bytes,r.delta,tierLabels[r.t],states[r.state],nextAction(r)[1]])];
   download('directories.csv','\uFEFF'+csv.map(row=>row.map(escapeCSV).join(',')).join('\r\n'),'text/csv;charset=utf-8');
 };
-$('html').onclick=()=>{
-  const safe=JSON.stringify(data).replaceAll('<','\\u003c');
-  const html=source
-    .replace(/(<script id="analysis"[^>]*>)[\s\S]*?(<\/script>)/,(_,start,end)=>start+safe+end);
-  download('storage-report.html',html,'text/html;charset=utf-8');
-};
+// Construct a new payload from numeric measurements and fixed enums only.
+// Do not copy arbitrary metadata, paths, filenames, free text or nested objects.
+function sharedReport(report){
+  const ledger=report.ledger;
+  const number=n=>Number.isSafeInteger(n)&&n>=0?n:null;
+  const pick=(value,allowed,fallback)=>allowed.includes(value)?value:fallback;
+  const measure=m=>({value:number(m?.value)});
+  const counters=(keys,map)=>Object.fromEntries(keys.map(k=>[k,measure(map?.[k])]));
+  const coverage={status:pick(ledger.coverage.status,['limited','suspect','reused','unknown'],'partial'),
+    complete:false,partial:true,method:'脱敏副本',files_scanned:number(ledger.coverage.files_scanned)};
+  const shared={schema_version:1,redacted:true,system:{},coverage,
+    notices:['脱敏副本仅保留分级、状态和统计数字。名称、路径、设备信息、历史和操作信息均已移除。'],
+    ledger:{coverage,candidate_total:measure(ledger.candidate_total),
+      not_recommended_total:measure(ledger.not_recommended_total),
+      pending_count:number(ledger.pending_count),by_nature:counters(Object.keys(tierLabels),ledger.by_nature),
+      buckets:counters(Object.keys(states),ledger.buckets)}};
+  let index=0;
+  for(const tier of Object.keys(tierLabels)){
+    shared[tier]=list(report[tier]).map(item=>{
+      const kind=item.kind==='file'?'file':'directory';
+      const name=(kind==='file'?'文件 ':'目录 ')+String(++index).padStart(3,'0');
+      return {name,path:'/已脱敏/'+name,kind,size_bytes:number(item.size_bytes),
+        files:number(item.files),is_estimate:true,
+        ledger_status:pick(item.ledger_status,['counted','covered','pending'],'pending'),
+        exec_status:pick(item.exec_status,Object.keys(states),'unknown')};
+    });
+  }
+  return shared;
+}
+function portableHTML(report){
+  const safe=JSON.stringify(report).replaceAll('<','\\u003c');
+  const pattern=/(<script id="analysis"[^>]*>)[\s\S]*?(<\/script>)/;
+  if(!pattern.test(source))throw Error('未找到报告数据，已停止导出');
+  return source.replace(pattern,(_,start,end)=>start+safe+end);
+}
+$('html').onclick=()=>download('storage-report.html',portableHTML(data),'text/html;charset=utf-8');
+$('share').onclick=()=>download('storage-shared.html',portableHTML(sharedReport(data)),'text/html;charset=utf-8');
 $('print').onclick=()=>{ closeMenus();window.print(); };
 if(classicUrl){
   const button=$('load');
