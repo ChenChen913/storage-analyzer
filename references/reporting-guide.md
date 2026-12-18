@@ -6,7 +6,9 @@
 
 | 任务 | 命令 | 结果 |
 |---|---|---|
-| 从扫描生成只读草稿 | `python storage_analyzer.py analyze --scan scan.json` | 生成 `analysis.json`、`manifest.json` 与 `report.html`，所有候选先标黄灯 |
+| 从扫描生成只读草稿 | `python storage_analyzer.py analyze --scan scan.json` | 仅生成 `report.html`，所有候选先标黄灯 |
+| 与前次报告对比 | `python storage_analyzer.py analyze --scan scan.json --previous previous.html` | 从第四版网页内嵌数据读取历史，范围可比时显示变化 |
+| 额外保存编辑材料 | `python storage_analyzer.py analyze --scan scan.json --with-json` | 另存 `analysis.json` 与 `manifest.json` |
 | 复核后重新生成 | `python storage_analyzer.py report --analysis analysis.json` | 写入新目录，保留原文件 |
 | 独立离线交付 | `python scripts/build_report.py analysis.json report.html --scan scan.json` | 单个可交互 HTML，可加 `--no-history` 跳过本机档案 |
 | 完整 Skill 服务 | `python scripts/server.py analysis.json --scan scan.json` | 只监听本机，在随机端口打开第四版 |
@@ -25,7 +27,8 @@
 ## 使用和交付
 
 - 服务首页 `/` 与 `/index.html` 默认展示第四版。`/v4`、`/classic` 是固定入口。单击「文件操作」进入同一份分析的经典版，浏览器返回键可回到第四版。服务页禁用导入其他报告，避免操作对象和已显示的内容不一致。
-- 离线报告支持导入带 `ledger` 的 `analysis.json`。导出 HTML 保存当前整份报告，不附带服务地址和令牌。导出 CSV 仅保留筛选结果。分享前检查路径、设备型号、历史说明、命令和文件名。
+- 默认只交付一份交互 HTML。复核建议和处置结果写入同一份报告，用户明确要求后再额外提供清单或其他附件。
+- 离线报告支持导入第四版 HTML 和带 `ledger` 的 `analysis.json`。导入 HTML 时仅读取内嵌 JSON。导出 HTML 保存当前整份报告，不附带服务地址和令牌。导出 CSV 仅保留筛选结果。分享前检查路径、设备型号、历史说明、命令和文件名。
 - 磁盘详情中核对挂载位置、容量与文件系统。共享卷或未知容量避免合计。切换磁盘时目录、排行和分区同步筛选，只有全机统计的空间构成会注明范围。
 - 绿灯表示已判定可再生。还需结合占用、权限、待重启、数据时效和用户保留决定。黄灯需逐项核对，红灯请勿手动删除。`summary.overview`、`priority` 和 `long_term` 分别提供摘要、处理顺序和长期建议。
 - 「空间账本」显示互斥的执行状态统计与复扫结果。只有 `verified_by_rescan` 才能给出实际测量值。路径逻辑大小、磁盘分配估算和卷可用空间变化应分别查看。「扫描信息」可查覆盖、时间和警告，未读取区域保持未知。

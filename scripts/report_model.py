@@ -163,7 +163,7 @@ def build_coverage(scan, times=None):
     `permission_blocked` 只统计「候选路径本身权限不足」，不是「整盘还有多少没读到」。
     """
     times = times or {}
-    cov = (scan or {}).get("coverage") or {}
+    cov = contracts.coverage_facts((scan or {}).get("coverage"))
     note = ("扫描覆盖与候选账本分开：未读取区域是未知，不是 0，也不计入候选可释放；"
             "permission_blocked 只表示候选路径本身权限不足。完整覆盖只表示目录可读，"
             "不代表 CSV 逻辑字节等于磁盘已用；WinSxS 等硬链接可能重复计入。")
@@ -197,15 +197,6 @@ def build_coverage(scan, times=None):
     if not complete and not caveats:
         caveats = ["扫描未声明完整覆盖；未读取区域不能按 0 计，也不能计入候选可释放量"]
 
-    denied = cov.get("denied_dirs")
-    if denied is None:
-        denied = 0
-        for d in cov.get("drives_detail") or []:
-            try:
-                denied += int(d.get("denied") or 0)
-            except (TypeError, ValueError):
-                pass
-
     return {
         "status": status,
         "complete": complete,
@@ -216,7 +207,7 @@ def build_coverage(scan, times=None):
         "method": cov.get("method") or "",
         "files_scanned": cov.get("files_scanned"),
         "drives": list(cov.get("drives") or []),
-        "denied_dirs": denied,
+        "denied_dirs": cov.get("denied_dirs"),
         "wiztree_admin": cov.get("wiztree_admin"),
         "caveats": caveats[:5],
         "measured_at": times.get("scan_finished_at") or "",
@@ -428,6 +419,8 @@ def normalize(data, scan=None, env=None, probe=None):
     data.setdefault("system", {})
     if not isinstance(data["system"], dict):
         raise ValueError("system 应为对象")
+    if data.get("coverage"):
+        data["coverage"] = contracts.coverage_facts(data["coverage"])
     if scan is None and data.get("coverage"):
         scan = data
     if probe is not None:

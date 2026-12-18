@@ -175,6 +175,10 @@ tfoot b{font:600 13px var(--num);color:var(--sub)}
 .facts-grid b{font-weight:600}
 .facts-grid p,.note,footer{font-size:13px;color:var(--muted)}
 .facts-grid p{margin-bottom:5px}
+#rescan{margin-bottom:var(--g)}
+#rescan .facts-grid{margin:16px 0 12px}
+#rescan .facts-grid b{font-size:18px;font-variant-numeric:tabular-nums}
+#rescan .facts-grid>div:first-child{border-color:var(--teal)}
 .notice{display:flex;gap:9px;align-items:flex-start;color:var(--sub);font-size:13px;line-height:1.8}
 .notice .ico{width:16px;margin-top:3px;color:var(--warning)}
 footer{padding:22px 0 12px}
@@ -717,8 +721,8 @@ header>.wrap{gap:0}
     <nav aria-label="报告章节"><a class="active" href="#overview">报告概览</a><a href="#zones">清理建议</a><a href="#directories">目录明细</a><a id="insightNav" href="#insights" hidden>空间构成</a><a href="#information">扫描信息</a></nav>
     <div class="actions row">
       <button class="bare" id="theme" title="切换深色模式" aria-label="切换深色模式"></button>
-      <input id="file" type="file" accept="application/json,.json" hidden>
-      <button class="btn" id="load" title="导入 analysis.json" aria-label="导入报告"><i data-icon="upload"></i><span>导入报告</span></button>
+      <input id="file" type="file" accept="text/html,.html,.htm,application/json,.json" hidden>
+      <button class="btn" id="load" title="导入第四版 HTML 或 analysis.json" aria-label="导入报告"><i data-icon="upload"></i><span>导入报告</span></button>
       <div class="pop">
         <button id="export" class="btn primary" aria-expanded="false" aria-controls="exportMenu" aria-label="导出报告" title="导出报告"><i data-icon="download"></i><span>导出报告</span><i data-icon="down"></i></button>
         <div class="menu" id="exportMenu" hidden>
@@ -775,6 +779,11 @@ header>.wrap{gap:0}
         <div class="row" id="chartFoot"></div>
       </article>
     </div>
+  </section>
+  <section id="rescan" class="card facts" aria-label="清理后复扫" hidden>
+    <div class="pair"><h2>清理后复扫</h2><button class="link" data-panel="ledger">空间账本<i data-icon="right"></i></button></div>
+    <div class="facts-grid" id="rescanFacts"></div>
+    <p class="note">仅汇总本轮复扫范围。移入回收站会减少原路径占用，卷可用空间还受其他写入影响。</p>
   </section>
   <section id="zones" aria-label="清理建议，点击分区筛选目录"></section>
   <section class="card" id="directories">
@@ -990,7 +999,9 @@ function diskPanel(){
     const health=volumeCoverage(d);
     if(health){
       detail.push(['扫描结果',lookup({ok:'已读取',failed:'读取失败',partial:'部分读取',skipped:'已跳过'},health.status,'未记录')],
-        ['读取文件',known(health.files)?health.files.toLocaleString():'未知'],['权限受限',health.denied??'未知'],['清单来源',health.source||'未记录']);
+        ['读取文件',known(health.files)?health.files.toLocaleString():'未知'],['拒绝访问',deniedText(health.denied,health.source)],['清单来源',health.source||'未记录']);
+      if(known(health.links_skipped))detail.push(['跳过的链接',health.links_skipped.toLocaleString()]);
+      if(!scopeCovered(index))detail.push(['目录范围',health.limited?'普通权限，受保护目录可能漏计':'未确认完整覆盖']);
     }else if(!scopeCovered(index))detail.push(['目录范围','未确认完整覆盖']);
     return `<section class="volumeInfo"><button class="pair" data-volume="${index}"><b>${esc(diskLabel(d))}</b>
       <span class="link">查看目录 ${icon('right')}</span></button>
@@ -1004,6 +1015,10 @@ function diskPanel(){
     (rows||notes(['报告没有提供磁盘容量信息。']))+
     notes(['文件逻辑大小与磁盘实际占用可能因压缩、硬链接或快照而不同。']));
 }
+function deniedText(n,source){
+  if(!known(n)||(n===0&&source!=='walk'))return '未统计';
+  return n.toLocaleString('zh-CN')+' 处';
+}
 function volumeCoverage(v){
   return list(data.coverage?.drives_detail||data.ledger.coverage.drives_detail)
     .find(d=>d?.drive&&mountKey(d.drive)===v?.key);
@@ -1013,7 +1028,8 @@ function scopeCovered(index=activeVolume){
   if(index===-1)return cov.status==='complete';
   const v=volumes[index],detail=volumeCoverage(v);
   if(!v?.online)return false;
-  if(detail)return detail.status==='ok'&&!detail.denied&&!detail.partial&&!detail.limited;
+  if(detail)return detail.status==='ok'&&!detail.denied&&!detail.partial&&!detail.limited&&
+    !detail.reused&&!list(detail.errors).length&&!cov.suspect&&detail.source!=='du'&&detail.source!=='reused';
   return cov.status==='complete'&&list(cov.drives).some(name=>mountKey(name)===v.key||name===v.name);
 }
 function scopedLedger(){
@@ -1525,7 +1541,7 @@ function chooseZone(value){
 }
 function render(report){
   if(!report?.system || !report?.ledger?.candidate_total || !report.ledger.coverage ||
-     !Object.keys(tierLabels).some(t=>Array.isArray(report[t]))) throw Error('请导入统一入口生成的 analysis.json 文件');
+     !Object.keys(tierLabels).some(t=>Array.isArray(report[t]))) throw Error('请导入第四版 HTML 或 analysis.json');
   if(report.schema_version!=null&&report.schema_version!==1)throw Error('报告版本不受支持，请使用 v1 格式');
   const compare=report.comparison;
   const past=new Map(list(compare?.rows).filter(r=>r?.path).map(r=>[r.path,r]));
@@ -1556,7 +1572,18 @@ function render(report){
   renderDevice();
 
   $('facts').innerHTML=[['数据来源',cov.method||'未知'],['已读文件',known(cov.files_scanned)?cov.files_scanned.toLocaleString('zh-CN')+' 个':'未知'],['探测状态',data.times?.probe_assessed_at||'未探测'],['复扫验证',lookup({failed:'验证失败',verified_by_rescan:'已验证'},data.before_after?.verification_status,'未验证')]].map(([label,value])=>`<div><p>${label}</p><b>${esc(value)}</b></div>`).join('');
-  const messages=[...new Set([...list(data.notices),...list(cov.caveats),...list(data.ledger.errors),...list(data.inspection_warnings)])];
+  const ba=data.before_after;
+  $('rescan').hidden=ba?.verification_status!=='verified_by_rescan';
+  $('rescanFacts').innerHTML=$('rescan').hidden?'':[
+    ['所测卷可用空间净变化',signed(ba.disk_free_delta_bytes)],
+    ['原路径逻辑大小减少',fmt(ba.actual_released_bytes)],
+    ['原路径占用估算减少',fmt(ba.actual_released_allocated_bytes)],
+    ['核对路径',list(ba.items).length.toLocaleString('zh-CN')+' 项']
+  ].map(([label,value])=>'<div><p>'+label+'</p><b>'+esc(value)+'</b></div>').join('');
+  const scopeNote=cov.status==='complete'?'':known(cov.denied_dirs)&&cov.denied_dirs>0?
+    '已记录 '+deniedText(cov.denied_dirs,cov.method)+'拒绝访问，未读部分大小未知。':
+    cov.limited?'扫描权限受限，未读部分大小未知。':'';
+  const messages=[...new Set([scopeNote,...list(data.notices),...list(cov.caveats),...list(data.ledger.errors),...list(data.inspection_warnings)].filter(Boolean))];
   $('notice').innerHTML=messages.length?`<div class="notice">${icon('info')}<span>${messages.slice(0,3).map(esc).join(' · ')}</span></div>`:'';
   const sm=data.summary||{};
   const tips=(title,values)=>{
@@ -1630,8 +1657,16 @@ function renderInsights(which='',offset=0){
     v=>v.ext||v.extension||v.name||'无扩展名',v=>cnt(v.count),'按扩展名归类，类型不代表清理风险。');
   add('big','大文件',scan.big?.files||scan.large_files?.files||scan.large_files||scan.big_files,
     fileName,fileInfo,'请先核对用途和备份。单个文件可能已计入所属目录。',true);
-  add('apps','应用占用',scan.apps?.apps||scan.apps||scan.applications,
-    v=>v.app==='unknown_app'?'未识别应用':v.app||v.name||'未识别',v=>cnt(v.files),'按路径推断应用归属，可能包含用户数据。');
+  const apps=list(scan.apps?.apps||scan.apps||scan.applications).filter(Boolean);
+  const unassignedApp=v=>v.app==='unknown_app'||v.identified===false;
+  const other=scan.apps?.unassigned_bytes??apps.find(unassignedApp)?.bytes;
+  const appNote='按路径推断应用归属，可能包含用户数据。'+(known(other)&&other>0?
+    '另有 '+fmt(other)+' 无法归属，可能包含系统、项目和个人文件。':'');
+  const identified=apps.filter(v=>!unassignedApp(v));
+  add('apps','应用占用',identified,v=>v.app||v.name||'未识别',v=>cnt(v.files),appNote);
+  if(!identified.length&&known(other)&&other>0){
+    groups.push({id:'apps',title:'应用占用',records:[],note:'没有可列出的应用。'+appNote,global:activeVolume!==-1});
+  }
   add('userdata','个人资料',scan.userdata?.dirs,fileName,v=>v.path,'保留原文件，迁移前先确认备份。',true);
   add('caches','缓存线索',scan.caches?.dirs,fileName,v=>v.path,'仅按特征识别，具体建议以目录分级为准。',true);
   add('old','长期未使用',scan.stale_files?.files||scan.stale_files,fileName,fileInfo,'时间信息仅供参考，归档文件仍可能有用。',true);
@@ -1778,13 +1813,13 @@ function showPanel(type){
     show('空间账本',`<h3>${esc(viewName())} · 候选总量　${candidateSize()}</h3>`+
       notes(['仅汇总去重后已入账的绿灯和黄灯目录，含用户选择保留的项目。候选量不能直接当作可释放空间。'])+
       pairs(Object.entries(states).map(([k,v])=>[v,fmt(l.buckets?.[k]?.value)]))+
-      '<h3>全机复扫结果</h3>'+pairs([['验证状态',verified?'已验证':ba?.verification_status==='failed'?'验证失败':'未验证'],
+      '<h3>本轮复扫结果</h3>'+pairs([['验证状态',verified?'已验证':ba?.verification_status==='failed'?'验证失败':'未验证'],
         ['原路径逻辑大小减少',verified?fmt(ba.actual_released_bytes):'—'],['磁盘占用估算减少',verified?fmt(ba.actual_released_allocated_bytes):'—'],
         ['复扫时间',data.times?.rescan_at||'未记录'],['所测卷',ba?.drive||'未记录'],
         ['卷可用空间净变化',verified?signed(ba.disk_free_delta_bytes):'—']])+
       notes(['移至回收站后，原路径减少量与磁盘可用空间变化可能不同。',ba?.note,ba?.actual_released_note,...list(l.errors)]));
   }else{
-    show('扫描详细记录',pairs([['扫描编号',data.scan_id],['设备',deviceOf(data).title],['环境采集',t.env_captured_at||'未记录'],['清单分析',data.inspection_time||'未记录'],['清理执行',t.cleanup_executed_at||'未记录'],['开始时间',t.scan_started_at],['结束时间',t.scan_finished_at],['报告生成',data.generated_at||t.report_generated_at],['扫描覆盖',lookup(coverageLabels,c.status,'未知')],['无权限目录',c.denied_dirs??'未知'],['数据来源',c.method],['探测时间',t.probe_assessed_at||'未探测'],['复扫时间',t.rescan_at||'未复扫']])+
+    show('扫描详细记录',pairs([['扫描编号',data.scan_id],['设备',deviceOf(data).title],['环境采集',t.env_captured_at||'未记录'],['清单分析',data.inspection_time||'未记录'],['清理执行',t.cleanup_executed_at||'未记录'],['开始时间',t.scan_started_at],['结束时间',t.scan_finished_at],['报告生成',data.generated_at||t.report_generated_at],['扫描覆盖',lookup(coverageLabels,c.status,'未知')],['拒绝访问',deniedText(c.denied_dirs,c.method)],['数据来源',c.method],['探测时间',t.probe_assessed_at||'未探测'],['复扫时间',t.rescan_at||'未复扫']])+
       '<h3>注意事项</h3>'+notes([...new Set([...list(data.notices),...list(c.caveats),...list(data.denied),...list(data.coverage?.errors),...list(data.ledger.errors),...list(data.inspection_warnings),data.summary?.overview])]));
   }
 }
@@ -1893,7 +1928,14 @@ $('file').onchange=async e=>{
   const file=e.target.files[0];
   if(!file) return;
   try{
-    const json=JSON.parse((await file.text()).replace(/^\uFEFF/,''));
+    let text=(await file.text()).replace(/^\uFEFF/,'');
+    if(text.trimStart().startsWith('<')){
+      // Read only the embedded JSON. Never load imported HTML or its resources.
+      const match=text.match(/<script id="analysis" type="application\/json">([\s\S]*?)<\/script>/);
+      if(!match)throw Error('未找到第四版报告数据');
+      text=match[1];
+    }
+    const json=JSON.parse(text);
     render(json);window.scrollTo(0,0);toast('已加载本地报告');
   }catch(err){toast(err instanceof SyntaxError?'无法读取 JSON，请检查文件格式':err.message);}
   finally{e.target.value='';}

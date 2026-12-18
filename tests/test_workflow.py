@@ -39,13 +39,16 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn('name="storage-report" content="v4"', page)
             self.assertNotIn('data-classic=', page)
             self.assertNotIn('grant_endpoint', page)
-        self.assertEqual(cli.read_object(out / "manifest.json")["version"], 1)
-        return cli.read_object(out / "analysis.json")
+        if "--with-json" in args:
+            self.assertEqual(cli.read_object(out / "manifest.json")["version"], 1)
+            return cli.read_object(out / "analysis.json")
+        self.assertEqual([p.name for p in out.iterdir()], ["report.html"])
+        return cli.read_analysis(out / "report.html")
 
     def test_two_rounds_and_rebuild(self):
         self.invoke("a", "analyze", "--scan", EXAMPLES / "round1.json")
         args = ["analyze", "--scan", EXAMPLES / "round2.json",
-                "--previous", self.tmp / "a/analysis.json", "--registry", EXAMPLES / "registry.json"]
+                "--previous", self.tmp / "a/report.html", "--registry", EXAMPLES / "registry.json"]
         data = self.invoke("b", *args)
         rows = data["comparison"]["rows"]
         self.assertEqual([r["delta_bytes"] // 2**20 for r in rows], [712, 212, 128, 0])
@@ -57,18 +60,27 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("24", str(data["notices"]))
         self.assertIn("未提供探测", str(data["notices"]))
         for second in (self.invoke("copy", *args),
-                       self.invoke("report", "report", "--analysis", self.tmp / "b/analysis.json")):
+                       self.invoke("report", "report", "--analysis", self.tmp / "b/report.html")):
             self.assertEqual(data["ledger"], second["ledger"])
         self.assertIn("已存在", self.invoke("b", *args, ok=False))
 
+    def test_optional_sidecars_and_unrelated_html(self):
+        data = self.invoke("editable", "report", "--analysis", EXAMPLES / "reviewed.json",
+                           "--with-json")
+        self.assertEqual(data, cli.read_analysis(self.tmp / "editable/report.html"))
+        foreign = self.tmp / "other.html"
+        foreign.write_text("<html><script>throw Error()</script></html>", encoding="utf8")
+        self.assertIn("第四版", self.invoke("invalid", "report", "--analysis", foreign, ok=False))
+        self.assertFalse((self.tmp / "invalid").exists())
+
     def test_offline_insights_and_classic_fallback(self):
-        data = self.invoke("offline", "analyze", "--csv", EXAMPLES / "round2.csv")
+        data = self.invoke("offline", "analyze", "--csv", EXAMPLES / "round2.csv", "--with-json")
         self.assertEqual(data["system"], {})
         profile = data["inspection"]
         self.assertEqual(profile["types"]["total_files"], data["coverage"]["files_scanned"])
         self.assertTrue(profile["big"]["files"])
         self.assertTrue(profile["apps"]["apps"])
-        classic = self.invoke("classic", "report", "--template", "classic",
+        classic = self.invoke("classic", "report", "--template", "classic", "--with-json",
                               "--analysis", self.tmp / "offline/analysis.json")
         self.assertEqual(classic["ledger"], data["ledger"])
         self.assertIn("--local-device", self.invoke("wrong", "analyze", "--scan",
@@ -87,6 +99,8 @@ class WorkflowTests(unittest.TestCase):
         comparison = cli.history_comparison(other, d, {})
         self.assertTrue(comparison["comparable"])
         self.assertNotIn("missing", str(comparison["rows"]))
+        d["coverage"] = dict(d["coverage"], drives_detail=[{"denied": 2, "source": "walk"}])
+        self.assertFalse(cli.history_comparison(other, d, {})["comparable"])
 
     def test_validation_messages(self):
         broken = self.tmp / "bad.json"

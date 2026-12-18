@@ -193,12 +193,26 @@ class ReportModelTests(unittest.TestCase):
         self.assertEqual(cov["status"], "limited")
         self.assertFalse(cov["complete"])
         self.assertFalse(cov["wiztree_admin"])
+        self.assertIsNone(cov["denied_dirs"])
         self.assertEqual(cov["caveats"], ["普通权限导出，受保护目录可能漏计"])
         self.assertIn("不是 0", cov["note"])
         # 候选路径本身没有权限问题，permission_blocked 仍可为 0；
         # 它不能被拿来代表扫描盲区。
         self.assertEqual(led["buckets"]["permission_blocked"]["value"], 0)
         self.assertNotIn("blind_spot_bytes", cov)
+
+    def test_coverage_counts_only_measured_denials(self):
+        cov = {"complete": True, "method": "walk", "drives_detail": [
+            {"drive": "C:", "source": "walk", "denied": 0}]}
+        self.assertEqual(report_model.build_coverage({"coverage": cov})["denied_dirs"], 0)
+        cov["drives_detail"].append({"drive": "D:", "source": "wiztree", "denied": 0,
+                                     "limited": True})
+        result = report_model.build_coverage({"coverage": cov})
+        self.assertIsNone(result["denied_dirs"])
+        self.assertFalse(result["complete"])
+        cov["drives_detail"][0]["denied"] = 3
+        self.assertEqual(report_model.build_coverage({"coverage": cov})["denied_dirs"], 3)
+        self.assertIsNone(report_model.build_coverage({"coverage": {"method": "csv"}})["denied_dirs"])
 
     def test_scan_coverage_unknown_without_scan(self):
         data, _ = report_model.normalize(sample_analysis())

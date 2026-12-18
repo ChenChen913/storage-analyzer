@@ -25,6 +25,22 @@ import statefile
 TIME = "%Y-%m-%d %H:%M:%S"
 
 
+def read_analysis(path):
+    """Read the data block of a standalone V4 report without rendering its HTML."""
+    path = Path(path)
+    if path.suffix.lower() not in (".html", ".htm"):
+        return read_object(path)
+    text = path.read_text(encoding="utf-8-sig")
+    _, marker, tail = text.partition('<script id="analysis" type="application/json">')
+    payload, end, _ = tail.partition("</script>")
+    if not marker or not end:
+        raise ValueError("请提供第四版 HTML 报告或 analysis.json")
+    data = json.loads(payload)
+    if not isinstance(data, dict):
+        raise ValueError("报告数据应为 JSON 对象")
+    return data
+
+
 def validate(data):
     """Validate editable analysis before rendering. Accept unversioned legacy input."""
     if data.get("schema_version", 1) != 1:
@@ -201,7 +217,7 @@ def draft(scan, base, warnings):
 def history_comparison(data, previous, reg):
     # An absent directory may be below a reporting threshold or outside scan scope.
     def scope(d):
-        cov = d.get("coverage") or {}
+        cov = contracts.coverage_facts(d.get("coverage"))
         if (cov.get("complete") is True and cov.get("drives") and cov.get("method")
                 and not any(cov.get(k) for k in ("partial", "limited", "suspect", "reused",
                                                   "denied_dirs", "errors"))):
@@ -245,7 +261,7 @@ def history_comparison(data, previous, reg):
 def run(args):
     warnings, sources = [], []
     if args.command == "report":
-        data = read_object(args.analysis)
+        data = read_analysis(args.analysis)
         validate(data)
     else:
         base = Path.cwd()
@@ -266,7 +282,7 @@ def run(args):
         validate(data)
     build_report.attach_inspection(data, args.inspection, sources)
     if args.previous or args.registry:
-        previous = read_object(args.previous) if args.previous else {}
+        previous = read_analysis(args.previous) if args.previous else {}
         if args.previous:
             validate(previous)
         reg = read_object(args.registry) if args.registry else {}
@@ -282,16 +298,21 @@ def run(args):
     default = Path(os.environ.get("STORAGE_ANALYZER_STATE") or "state") / "reports" / uuid.uuid4().hex[:12]
     out = Path(args.out_dir or default).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    files = {name: str(out / name) for name in ("analysis.json", "report.html", "manifest.json")}
+    outputs = ["report.html"]
+    if args.with_json:
+        outputs.extend(("analysis.json", "manifest.json"))
+    files = {name: str(out / name) for name in outputs}
     if any(Path(path).exists() for path in files.values()):
         raise ValueError("输出文件已存在，请指定新的 --out-dir 以保留历史")
     html = build_report.static_html(data, args.template)
-    statefile.save_json(files["analysis.json"], data)
-    Path(files["report.html"]).write_text(html, encoding="utf-8")
-    statefile.save_json(files["manifest.json"], {
-        "version": 1, "scan_id": data.get("scan_id"), "inputs": vars(args),
-        "sources": sources, "outputs": files, "warnings": data["notices"],
-    })
+    with open(files["report.html"], "x", encoding="utf-8") as f:
+        f.write(html)
+    if args.with_json:
+        statefile.save_json(files["analysis.json"], data)
+        statefile.save_json(files["manifest.json"], {
+            "version": 1, "scan_id": data.get("scan_id"), "inputs": vars(args),
+            "sources": sources, "outputs": files, "warnings": data["notices"],
+        })
     for warning in data["notices"]:
         print(warning, file=sys.stderr)
     print(files["report.html"])
@@ -309,12 +330,14 @@ def main():
     analyze.add_argument("--local-device", action="store_true",
                          help="仅当 CSV 来自本机时，采集当前设备与存储卷信息")
     report = sub.add_parser("report")
-    report.add_argument("--analysis", required=True)
+    report.add_argument("--analysis", required=True, help="第四版 HTML 或 analysis.json")
     for p in (analyze, report):
         build_report.add_options(p)
         p.add_argument("--out-dir")
         p.add_argument("--probe")
-        p.add_argument("--previous", help="上一轮 analysis.json")
+        p.add_argument("--with-json", action="store_true",
+                       help="另存可编辑的 analysis.json 和来源清单 manifest.json")
+        p.add_argument("--previous", help="上一轮第四版 HTML 或 analysis.json")
         p.add_argument("--registry", help="只读目录档案")
     try:
         run(parser.parse_args())

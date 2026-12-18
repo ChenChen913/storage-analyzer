@@ -16,6 +16,7 @@ CSV 格式：`"路径",大小`（Everything / WizTree / walk 导出统一格式�
 """
 import glob
 import os
+import re
 import sys
 import time
 
@@ -367,16 +368,34 @@ APP_MARKERS = [
     ("JetBrains", ["\\jetbrains\\"]),
     ("Docker", ["\\.docker\\", "\\docker\\"]),
     ("npm", ["\\npm-cache\\", "\\.npm\\"]),
-    ("pnpm", ["\\pnpm\\", "\\.pnpm-store\\"]),
+    ("pnpm", ["\\pnpm\\", "\\.pnpm-store\\", "\\pnpm-cache\\"]),
     ("pip", ["\\pip\\cache\\", "\\.cache\\pip\\"]),
     ("Gradle", ["\\.gradle\\"]),
     ("Maven", ["\\.m2\\"]),
     ("Cargo", ["\\.cargo\\", "\\.rustup\\"]),
     ("Playwright", ["\\ms-playwright\\"]),
+    ("Qoder", ["\\.qoder-versions\\", "\\.qoder\\"]),
+    ("Ollama", ["\\.ollama\\", "\\ollama\\models\\"]),
     ("Steam", ["\\steam\\"]),
     ("Adobe", ["\\adobe\\"]),
     ("Office", ["\\microsoft office\\", "\\microsoft\\office\\"]),
 ]
+
+# Only recognize ambiguous product names directly under a known data/install
+# root. A project called "code" or a video folder called "douyin" is not evidence.
+_APP_ROOT = re.compile(
+    r"\\(?:appdata\\(?:local(?:\\programs)?|roaming|locallow)|program files(?: \(x86\))?"
+    r"|library\\(?:application support|caches)|\.config|\.cache|\.local\\share)"
+    r"\\([^\\]+)(?:\\|$)")
+_APP_NAMES = {
+    "code": "VSCode", "code - insiders": "VSCode", "google-chrome": "Chrome",
+    "microsoft-edge": "Edge", "microsoft edge": "Edge", "com.google.chrome": "Chrome",
+    "doubao": "豆包", "douyin": "抖音", "bilibili": "哔哩哔哩",
+    "obsidian": "Obsidian", "workbuddy": "WorkBuddy", "ollama": "Ollama",
+    "orca": "Orca", "orca-updater": "Orca", "qoder": "Qoder", "qoder cn": "Qoder",
+    "qoder ide": "Qoder", "nvidia": "NVIDIA", "nvidia corporation": "NVIDIA",
+    "wsl": "WSL", "dingtalk": "钉钉", "zotero": "Zotero",
+}
 
 INSTALL_MARKERS = ("\\program files\\", "\\program files (x86)\\",
                    "\\appdata\\local\\programs\\", "\\windowsapps\\")
@@ -418,7 +437,10 @@ def _with_sep(low):
 
 def app_of(path):
     """路径 -> (应用名, 证据, 可信度)。识别不出返回 (None, "", "unknown")。"""
-    low = path.lower()
+    low = path.lower().replace("/", "\\")
+    root = _APP_ROOT.search(low)
+    if root and root[1] in _APP_NAMES:
+        return _APP_NAMES[root[1]], "应用目录 " + root[0].strip("\\"), "high"
     match_low = _with_sep(low)
     for name, markers in APP_MARKERS:
         m, i = _match_marker(match_low, markers)
@@ -432,7 +454,7 @@ def app_of(path):
 
 def category_of(path):
     """路径 -> (类别, 证据, 可信度)。"""
-    low = path.lower()
+    low = path.lower().replace("/", "\\")
     for cat, markers in CATEGORY_RULES:
         m, i = _match_marker(_with_sep(low), markers)
         if m:
@@ -484,6 +506,8 @@ def app_profile(rows, min_bytes=0, limit=40):
                                           "evidence": cev, "confidence": cconf}
         c["bytes"] += sz
         c["files"] += 1
+    unattributed = apps.get("unknown_app", {})
+    identified_bytes = sum(entry["bytes"] for entry in apps.values() if entry["identified"])
     out = []
     for ent in apps.values():
         if ent["bytes"] < min_bytes:
@@ -491,9 +515,12 @@ def app_profile(rows, min_bytes=0, limit=40):
         ent["categories"] = dict(sorted(ent["categories"].items(),
                                         key=lambda kv: -kv[1]["bytes"]))
         out.append(ent)
-    out.sort(key=lambda x: -x["bytes"])
+    out.sort(key=lambda x: (not x["identified"], -x["bytes"]))
     return {
         "apps": out[:limit],
+        "identified_bytes": identified_bytes,
+        "unassigned_bytes": unattributed.get("bytes", 0),
+        "unassigned_files": unattributed.get("files", 0),
         "truncated": len(out) > limit,
         "note": "应用归属按路径标记识别，可能漏判或误判；unknown_app 不代表无主，"
                 "只代表没有可靠标记。类别同样只是提示，清理决策必须回到内容与规则。",

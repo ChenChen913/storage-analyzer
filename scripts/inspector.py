@@ -38,6 +38,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+import contracts  # noqa: E402
 import inventory  # noqa: E402
 import safety  # noqa: E402
 
@@ -448,12 +449,13 @@ def cmd_denied(scan_json, budget):
     """权限拒绝统计：来自 scan.py 的 coverage，不重新扫盘。"""
     with open(scan_json, encoding="utf-8") as f:
         data = json.load(f)
-    cov = data.get("coverage") or {}
+    cov = contracts.coverage_facts(data.get("coverage"))
     detail = cov.get("drives_detail") or []
     return {
         "scan_id": data.get("scan_id", ""),
-        "denied_dirs": cov.get("denied_dirs", 0),
-        "per_drive": [{"drive": d.get("drive"), "denied": d.get("denied", 0),
+        "denied_dirs": cov.get("denied_dirs"),
+        "per_drive": [{"drive": d.get("drive"), "denied": d.get("denied"),
+                       "links_skipped": d.get("links_skipped"),
                        "status": d.get("status"), "errors": d.get("errors", [])[:5]}
                       for d in detail],
         "partial": cov.get("partial"),

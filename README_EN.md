@@ -17,7 +17,7 @@ Run these commands in the repository root. They use a fictional drive and requir
 
 ```sh
 python storage_analyzer.py analyze --scan examples/round1.json --out-dir state/demo1
-python storage_analyzer.py analyze --scan examples/round2.json --previous state/demo1/analysis.json --registry examples/registry.json --out-dir state/demo2
+python storage_analyzer.py analyze --scan examples/round2.json --previous state/demo1/report.html --registry examples/registry.json --out-dir state/demo2
 ```
 
 Open `state/demo2/report.html`. Code Cache grew by 712 MiB, GPUCache grew again, and Archive retains a previous keep decision. Search for `Cache` to narrow the subtotal without changing the overall ledger. The sample dates are historical, so an age warning is expected. Use fresh output directories for subsequent runs.
@@ -31,7 +31,7 @@ To try the two-volume example below, run `python storage_analyzer.py report --an
 ![V4 with two volumes, growth ranking and risk tiers](assets/report-v4-preview.png)
 
 - Add `--template classic` to any report command for the [original layout](assets/report-preview.png). Both templates share the same ledger.
-- `python scripts/server.py state/reviewed/analysis.json --read-only` serves V4 at `/` and `/v4`. **文件操作** opens the classic controls at `/classic`. The server still enforces all permissions.
+- `python scripts/server.py examples/reviewed.json --read-only` serves V4 at `/` and `/v4`. **文件操作** opens the classic controls at `/classic`. The server still enforces all permissions.
 - Offline HTML exports include the whole report without action credentials. CSV exports follow filters. Review personal paths and device details before sharing either file.
 - Reports retain the source computer’s identity. Add `--local-device` to `analyze --csv` only for an inventory from the current computer. This reads current device and volume metadata.
 
@@ -41,9 +41,9 @@ To try the two-volume example below, run `python storage_analyzer.py report --an
 | macOS | `analyze --live` uses du for selected directories | Yes |
 | Linux | Unsupported | Yes |
 
-Use `python storage_analyzer.py analyze --scan scan.json` or `--csv inventory.csv` to import existing data. A standalone CSV has unknown coverage. Directory rules and up to 30 other large leaf directories produce manual-review items without cleanup permissions. Edit the explanations in `analysis.json` and run `python storage_analyzer.py report --analysis state/demo2/analysis.json` to rebuild. Both commands accept `--probe`, `--previous` and `--registry`.
+Use `python storage_analyzer.py analyze --scan scan.json` or `--csv inventory.csv` to import existing data. A standalone CSV has unknown coverage. Directory rules and up to 30 other large leaf directories produce manual-review items without cleanup permissions. Both commands accept `--probe`, `--previous` and `--registry`.
 
-Each run saves `analysis.json`, `report.html` and a source and output `manifest.json` under a fresh `state/reports/` subdirectory or the chosen `--out-dir`. Keep personal paths out of public repositories.
+Each run saves a single offline `report.html` under a fresh `state/reports/` subdirectory or the chosen `--out-dir`. The V4 viewer, `--previous` and `report --analysis` accept an existing V4 HTML report. Add `--with-json` for an editable `analysis.json` and a `manifest.json` with source details. CSV inventories and internal audit state remain available for verification. Keep personal paths out of public repositories.
 
 ## Table of contents
 
@@ -97,12 +97,12 @@ python scripts/orphan.py --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv" --min-mb 
 python scripts/apps.py   build --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv"
 python scripts/registry.py diff --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv"
 
-# 3. Probe the candidates, write the analysis JSON, start the report server
+# 3. Probe candidates, review the temporary analysis JSON and build one offline report
 python scripts/probe.py --paths "<candidate>" --env "%TEMP%\storage_env.json" --out "%TEMP%\probe.json"
-python scripts/server.py "%TEMP%\storage_analysis.json" --scan "%TEMP%\storage_scan.json" --env "%TEMP%\storage_env.json" --probe "%TEMP%\probe.json"
+python scripts/build_report.py "%TEMP%\storage_analysis.json" report.html --scan "%TEMP%\storage_scan.json" --env "%TEMP%\storage_env.json" --probe "%TEMP%\probe.json"
 ```
 
-Use the unified CLI to draft an analysis for step 3, then review the proposed classifications. The schema is in the header comment of `scripts/build_report.py` and in [references/report-data-contract.md](references/report-data-contract.md).
+Use `--with-json` in a temporary directory to draft the analysis, then review the proposed classifications and pass the reviewed file as `storage_analysis.json`. The schema is in the header comment of `scripts/build_report.py` and in [references/report-data-contract.md](references/report-data-contract.md).
 
 ## Usage
 

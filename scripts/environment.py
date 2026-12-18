@@ -34,7 +34,7 @@ IS_WIN = sys.platform.startswith("win")
 
 # 与「正在更新 / 正在安装」直接相关的进程名（小写）
 UPDATE_PROCESSES = {"tiworker", "trustedinstaller", "usoclient", "mousocoreworker",
-                    "wuauclt", "usocoreworker", "sihost"}
+                    "wuauclt", "usocoreworker"}
 INSTALLER_PROCESSES = {"msiexec", "setup", "install", "installer", "uninstall",
                        "unins000", "update", "updater", "patch", "squirrel"}
 
@@ -238,6 +238,18 @@ def check_temp_write_rate(max_entries=3000, window_minutes=10):
 # ---------------------------------------------------------------------------
 
 
+def _update_status(processes, services):
+    # Shell Infrastructure Host (sihost) runs on a normal desktop. Only use
+    # update-specific process evidence. PowerShell may serialize service enums as 1/4.
+    if any(str(p.get("name", "")).casefold().removesuffix(".exe") in UPDATE_PROCESSES
+           for p in processes):
+        return "working"
+    if processes and services and all(str(v).lower() in ("stopped", "1")
+                                      for v in services.values()):
+        return "idle"
+    return "unknown"
+
+
 def snapshot(drives=None, candidates=None, timeout=15.0):
     """跑一遍体检，返回 EnvironmentSnapshot 的 dict。"""
     checks = []
@@ -257,7 +269,6 @@ def snapshot(drives=None, candidates=None, timeout=15.0):
     proc_entry = _timed("processes", check_processes, timeout)
     checks.append(proc_entry)
     procs = proc_entry["value"] or []
-    low_names = {str(p.get("name", "")).lower() for p in procs}
 
     c = _timed("services", check_services, timeout)
     checks.append(c)
@@ -269,19 +280,13 @@ def snapshot(drives=None, candidates=None, timeout=15.0):
     snap.reboot_status = reb.get("status", "unknown")
 
     # 更新状态：必须「确实有更新相关进程在跑」才判 working
-    updating = sorted(n for n in low_names if n in UPDATE_PROCESSES)
     snap.active_installers = [
         {"name": p.get("name"), "id": p.get("id")} for p in procs
         if str(p.get("name", "")).lower() in INSTALLER_PROCESSES][:20]
-    if updating:
-        snap.update_status = "working"
-    elif services:
-        running = [k for k, v in services.items() if str(v).lower() == "running"]
-        snap.update_status = "unknown" if running else "idle"
-        snap.warnings.append("更新服务状态：%s（没有更新进程在跑，不等于没在更新）"
+    snap.update_status = _update_status(procs, services)
+    if services and snap.update_status == "unknown":
+        snap.warnings.append("仅凭服务状态无法确认更新活动（%s）"
                              % (", ".join("%s=%s" % (k, services[k]) for k in sorted(services))))
-    else:
-        snap.update_status = "unknown"
 
     c = _timed("disk_pressure", lambda: check_disk_pressure(drives), timeout)
     checks.append(c)

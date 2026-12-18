@@ -30,6 +30,45 @@ EXEC_STATUS = ("likely_available", "in_use", "permission_blocked",
 CONFIDENCE = ("high", "medium", "low", "unknown")
 
 
+def coverage_facts(coverage):
+    """Preserve observed access failures without turning missing counters into zero."""
+    cov = dict(coverage or {})
+    if not cov:
+        return cov
+    details = [dict(row) for row in cov.get("drives_detail") or () if isinstance(row, dict)]
+    observed = 0
+    measured = bool(details)
+    for row in details:
+        count = row.get("denied")
+        # Older exporters initialized every source to zero. Only walk counts errors.
+        if (type(count) is not int or count < 0 or
+                (count == 0 and row.get("source", cov.get("method")) != "walk")):
+            row["denied"] = None
+            measured = False
+        else:
+            observed += count
+        if row.get("limited"):
+            cov["limited"] = True
+        if row.get("reused"):
+            cov["reused"] = True
+        if (row.get("partial") or row.get("errors") or
+                row.get("status") in ("failed", "partial", "skipped")):
+            cov["partial"] = True
+    if details:
+        cov["drives_detail"] = details
+    total = cov.get("denied_dirs")
+    if type(total) is int and total > 0:
+        observed = max(observed, total)
+    if not details:
+        measured = cov.get("method") == "walk" and total == 0
+    cov["denied_dirs"] = observed if observed or measured else None
+    if observed or cov.get("errors") or cov.get("limited"):
+        cov["partial"] = True
+    if cov.get("partial") or cov.get("suspect") or cov.get("reused"):
+        cov["complete"] = False
+    return cov
+
+
 def now_str():
     import time
     return time.strftime("%Y-%m-%d %H:%M:%S")

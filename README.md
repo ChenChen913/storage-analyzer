@@ -17,7 +17,7 @@ Windows / macOS 存储分析工具和 AI Agent Skill。扫描只读，默认生�
 
 ```sh
 python storage_analyzer.py analyze --scan examples/round1.json --out-dir state/demo1
-python storage_analyzer.py analyze --scan examples/round2.json --previous state/demo1/analysis.json --registry examples/registry.json --out-dir state/demo2
+python storage_analyzer.py analyze --scan examples/round2.json --previous state/demo1/report.html --registry examples/registry.json --out-dir state/demo2
 ```
 
 打开 `state/demo2/report.html`。Code Cache 增长 712 MiB，GPUCache 再次增长，Archive 保留了用户的历史决定。搜索 `Cache` 可看到两项，筛选小计随之变化，全量合计保持不变。样例有固定的历史日期，过期提示符合预期。重复运行请换用新的输出目录。
@@ -31,7 +31,7 @@ python storage_analyzer.py analyze --scan examples/round2.json --previous state/
 ![第四版双盘容量、增长排行和三色分区](assets/report-v4-preview.png)
 
 - 生成命令加 `--template classic` 即可切回[原版布局](assets/report-preview.png)。两个版本共用同一份空间账本。
-- 运行 `python scripts/server.py state/reviewed/analysis.json --read-only`，根路径和 `/v4` 打开第四版。右上角的「文件操作」通往经典版 `/classic`，权限仍由本地服务控制。
+- 运行 `python scripts/server.py examples/reviewed.json --read-only`，根路径和 `/v4` 打开第四版。右上角的「文件操作」通往经典版 `/classic`，权限仍由本地服务控制。
 - 导出的独立 HTML 保留整份报告，不含操作令牌。CSV 仅导出筛选结果。分享前请检查个人路径和设备信息。
 - 换电脑打开报告仍显示扫描时记录的设备。只有 CSV 来自当前电脑时，才给 `analyze --csv` 加 `--local-device` 读取本机设备及卷的当前信息。
 
@@ -41,9 +41,9 @@ python storage_analyzer.py analyze --scan examples/round2.json --previous state/
 | macOS | `analyze --live` 用 du 读取目标目录，无全盘 CSV | 支持 |
 | Linux | 不支持 | 支持导入已有清单 |
 
-统一入口 `python storage_analyzer.py analyze` 还可接 `--csv 清单.csv` 或 `--scan 扫描.json`。只有 CSV 时按覆盖未知处理。草稿基于目录规则和最大的 30 个其他叶目录，全部先标黄灯，无操作授权。可补写用途、判断理由和建议，再运行 `python storage_analyzer.py report --analysis state/demo2/analysis.json`。两个子命令均支持 `--probe`、`--previous` 和 `--registry`。
+统一入口 `python storage_analyzer.py analyze` 还可接 `--csv 清单.csv` 或 `--scan 扫描.json`。只有 CSV 时按覆盖未知处理。草稿基于目录规则和最大的 30 个其他叶目录，全部先标黄灯，无操作授权。两个子命令均支持 `--probe`、`--previous` 和 `--registry`。
 
-输出包含可编辑的 `analysis.json`、静态 `report.html` 和记录来源及输出位置的 `manifest.json`。默认保存在 `state/reports/` 下的独立子目录，可用 `--out-dir` 指定新位置。报告可能含个人路径，请勿直接公开。下文的完整 Agent 流程适用于需要深入分析和交互处置的场景。
+默认只生成一份可离线使用的 `report.html`，保存在 `state/reports/` 下的独立子目录。可用 `--out-dir` 指定新位置。第四版网页可以直接导入上一份第四版 HTML，`--previous` 和 `report --analysis` 也支持同一文件。需要编辑或留存来源时加 `--with-json` 另存 `analysis.json` 和 `manifest.json`。原始扫描 CSV 和审计状态仍用于复核。报告可能含个人路径，请勿直接公开。
 
 ## 目录
 
@@ -96,12 +96,12 @@ python scripts/orphan.py --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv" --min-mb 
 python scripts/apps.py   build --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv"
 python scripts/registry.py diff --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv"
 
-# 3. 探测候选能不能动，写 analysis JSON 后起报告服务
+# 3. 探测候选，复核临时分析 JSON，生成独立网页
 python scripts/probe.py --paths "<候选目录>" --env "%TEMP%\storage_env.json" --out "%TEMP%\probe.json"
-python scripts/server.py "%TEMP%\storage_analysis.json" --scan "%TEMP%\storage_scan.json" --env "%TEMP%\storage_env.json" --probe "%TEMP%\probe.json"
+python scripts/build_report.py "%TEMP%\storage_analysis.json" report.html --scan "%TEMP%\storage_scan.json" --env "%TEMP%\storage_env.json" --probe "%TEMP%\probe.json"
 ```
 
-第 3 步的 `storage_analysis.json` 可由统一入口生成草稿，再由 Agent 复核，结构见 `scripts/build_report.py` 顶部注释与 [references/report-data-contract.md](references/report-data-contract.md)。
+第 3 步可以通过 `--with-json` 在临时目录准备草稿，复核后作为 `storage_analysis.json` 传入。结构见 `scripts/build_report.py` 顶部注释与 [references/report-data-contract.md](references/report-data-contract.md)。
 
 ## 用法
 

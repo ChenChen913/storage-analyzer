@@ -107,6 +107,27 @@ class InventoryTests(unittest.TestCase):
         self.assertIn("unknown_app", names)
         unknown = [a for a in prof["apps"] if a["app"] == "unknown_app"][0]
         self.assertFalse(unknown["identified"])
+        self.assertEqual(prof["apps"][0]["app"], "Chrome")
+        self.assertEqual(prof["unassigned_bytes"], 20)
+        self.assertEqual(prof["identified_bytes"], 10)
+
+    def test_app_paths_and_unassigned_totals_survive_limits(self):
+        for path, app in [(r"C:\Users\u\AppData\Local\pnpm-cache\v12", "pnpm"),
+                          (r"D:\Apps\Qoder CN\.qoder-versions\1", "Qoder"),
+                          (r"C:\Users\u\AppData\Local\Doubao\User Data", "豆包"),
+                          ("/Users/u/Library/Application Support/Code", "VSCode"),
+                          ("/home/u/.config/obsidian", "Obsidian"),
+                          ("/home/u/.cache/ms-playwright/x", "Playwright"),
+                          ("/home/u/Documents/Code", None),
+                          ("/home/u/Movies/douyin", None)]:
+            with self.subTest(path=path):
+                self.assertEqual(inventory.app_of(path)[0], app)
+        prof = inventory.app_profile([("/home/u/.ollama/models/x", 10),
+                                      ("/home/u/pictures/y", 99)], limit=1)
+        self.assertEqual([item["app"] for item in prof["apps"]], ["Ollama"])
+        self.assertEqual(prof["unassigned_bytes"], 99)
+        self.assertEqual(prof["unassigned_files"], 1)
+        self.assertEqual(inventory.category_of("/home/u/.config/Code/Cache")[0], "cache")
 
     def test_csv_identity_reports_age(self):
         write_csv(self.csv, [("C:\\x\\a", 1)])
@@ -166,6 +187,15 @@ class ContractTests(unittest.TestCase):
 
 
 class EnvironmentTests(unittest.TestCase):
+    def test_desktop_shell_is_not_an_update_signal(self):
+        for shell in ("sihost", "SiHost.exe"):
+            for running in ("Running", "4", 4):
+                self.assertEqual(environment._update_status([{"name": shell}],
+                                                            {"bits": running}), "unknown")
+        self.assertEqual(environment._update_status([], {"bits": "Stopped"}), "unknown")
+        self.assertEqual(environment._update_status([{"name": "sihost"}], {"bits": 1}), "idle")
+        self.assertEqual(environment._update_status([{"name": "TiWorker.exe"}], {}), "working")
+
     def test_reboot_weak_evidence_is_not_pending(self):
         weak_only = [{"key": "k", "weight": "weak", "present": True}]
         self.assertEqual(environment._reboot_status(weak_only), "unknown")

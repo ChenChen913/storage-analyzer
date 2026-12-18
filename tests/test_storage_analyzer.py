@@ -897,6 +897,8 @@ class ScanTests(unittest.TestCase):
                     "partial", "complete"):
             self.assertIn(key, coverage)
         self.assertEqual(coverage["drives_detail"][0]["source"], "walk")
+        self.assertEqual(coverage["denied_dirs"], 0)
+        self.assertEqual(coverage["drives_detail"][0]["links_skipped"], 0)
         self.assertIn("drive_C", groups)
 
     def _patch_scan(self, **overrides):
@@ -932,6 +934,8 @@ class ScanTests(unittest.TestCase):
         self.assertFalse(coverage["complete"])
         self.assertTrue(any("WizTree" in c for c in coverage["caveats"]))
         self.assertTrue(coverage["drives_detail"][0]["limited"])
+        self.assertIsNone(coverage["denied_dirs"])
+        self.assertIsNone(coverage["drives_detail"][0]["denied"])
         self.assertTrue(coverage["drives_detail"][0]["caveats"])
 
     def test_zero_files_with_used_disk_is_suspect(self):

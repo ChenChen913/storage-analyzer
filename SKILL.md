@@ -68,7 +68,7 @@ description: >
 - **估算标注清楚。** 涉及“可释放空间”一律说明是估算值。
 - **路径、命令保留原文不翻译。**
 - **数据按[报告契约](references/report-data-contract.md)填写。** `green`、`yellow`、`red` 是顶层数组。保留本轮 `system.device`、`system.disks`、`system.volumes` 和 `coverage`。缺失型号、容量或历史时标明未知，不用查看报告的电脑信息补齐。
-- **完整 Skill 流程交付本地服务网址。** 用 `server.py` 打开根路径，核对设备、扫描时间、卷列表、三色分区及目录明细。需要操作时从右上角「文件操作」进入同一服务的 `/classic`。用户只要报告或离线留存时，交付只读 HTML 即可。
+- **默认只交付一份第四版交互网页。** 将摘要、清理建议、重复文件证据和复扫结论合并进同一个 HTML。核对设备、时间、卷列表、三色分区及明细。扫描 CSV、临时 JSON 和审计状态留在工作区，不另交付清单、截图、Markdown 或第二份网页。用户明确要求时才额外导出。需要文件操作时按需启动本地服务，操作页沿用同一份分析。
 - **已清理项不再展示。** 用户授权清理后重新生成报告时，已清理的绿灯项直接从 JSON 移除。🟡/🔴 不受此限（它们代表“决策”而非“可执行操作”）。例外：用户明确说“把清理过的也列出来看看”。
 - **跨轮记忆（v3）。** 每轮结束必须跑 `registry.py baseline`；分析中每个 ≥20MB 目录的定性必须用 `registry.py mark` 写回；下轮从 `registry.py diff` 的增量清单开始，没跑 diff 就开始分析视为流程违规。
 - **成套清理由规则引擎兜底（v3）。** 清理候选必须先跑 `rules.py` 拿成组结果，agent 只做复核定性。禁止按文件名模式手工挑文件——实战教训：手工按文件名模式挑了少数压缩包，同目录同类文件整批漏网，下一轮成了“新发现”。
@@ -186,19 +186,19 @@ python scripts/probe.py --paths "<候选1>" "<候选2>" --env "%TEMP%\storage_en
 
 ### Step 3 生成第四版交互报告
 
-把分析结果写成 analysis JSON（schema 见 `scripts/build_report.py` 顶部注释）。报告会自动读取 `state/last_diff.json` 和 `state/registry.json` 标注「新发现 / 删后复发」，所以**必须先跑 `registry.py diff`**；静态模式可用 `--no-history` 关闭。
+在临时目录准备一份供生成器读取的分析 JSON。先运行 `registry.py diff`，生成器会读取本地历史档案并标注新发现与复发。跨机处理可用 `--no-history` 关闭。统一入口默认只写 `report.html`，后续 `--previous` 和 `report --analysis` 可直接读取第四版 HTML。只有需要手工编辑或保存来源清单时才使用 `--with-json`。
 
 **每个候选必须带证据（0.4.0）**：`size_bytes`（或 `size_estimate`）、`source`（数据源）、`confidence`（high/medium/low/unknown）、`measured_at`、`exec_status` 与 `exec_confidence`。缺字段会被 `report_model.py` 归一到 `unknown` 并计入报告里的「口径提示」，不许口头补数字。
 
 Windows 在 cmd 中运行以下命令。使用 Step 1.5 生成的 `inspect.json` 展示文件类型、大文件、应用、个人资料和缓存。仅传本轮实际生成的输入，缺少可选文件时省略对应选项。
 
 ```cmd
-python scripts/server.py "%TEMP%\storage_analysis.json" --scan "%TEMP%\storage_scan.json" --env "%TEMP%\storage_env.json" --probe "%TEMP%\probe.json" --inspection "%TEMP%\inspect.json"
+python scripts/build_report.py "%TEMP%\storage_analysis.json" report.html --scan "%TEMP%\storage_scan.json" --env "%TEMP%\storage_env.json" --probe "%TEMP%\probe.json" --inspection "%TEMP%\inspect.json"
 ```
 
-macOS 可用 `python3 scripts/server.py /tmp/storage_analysis.json --scan /tmp/storage_scan.json`。使用 `du` 汇总时无需提供 CSV 分析结果。Linux 支持离线导入，在确认 CSV 来自当前电脑时才使用 `analyze --csv 清单.csv --local-device`。
+macOS 可用 `python3 scripts/build_report.py /tmp/storage_analysis.json report.html --scan /tmp/storage_scan.json`。使用 `du` 汇总时无需提供 CSV 分析结果。Linux 支持离线导入，在确认 CSV 来自当前电脑时才使用 `analyze --csv 清单.csv --local-device`。
 
-离线交付可运行 `python scripts/build_report.py analysis.json report.html --scan scan.json`。需要时追加上述参数。第四版的「导出报告」也可保存独立 HTML，导出文件包含完整数据，只有 CSV 遵循当前筛选。提醒用户检查设备信息和个人路径后再分享。
+需要操作时将上述 `build_report.py` 换成 `server.py` 并省略输出文件名，保留同一轮输入。第四版「导出报告」保存完整数据，CSV 导出仅包含筛选结果。提醒用户检查设备信息和个人路径后再分享。
 
 本地服务根路径展示第四版，`/v4` 和 `/classic` 可随时切换。需要处置的绿灯项只填写已核实的绝对 `trash_paths`，缺少依据时保持只读。默认允许根为用户主目录和 Windows 的 Program Files，确需额外目录时仅加具体的 `--allow-root`。处理前按 Step 3.5 记录基线。
 

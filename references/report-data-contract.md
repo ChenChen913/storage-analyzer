@@ -66,7 +66,7 @@
     "status": "complete | limited | partial | suspect | reused | unknown",
     "complete": true, "partial": false, "limited": false,
     "method": "wiztree", "files_scanned": 0, "drives": ["C:\\"],
-    "denied_dirs": 0, "wiztree_admin": true,
+    "denied_dirs": null, "wiztree_admin": true,
     "caveats": [], "measured_at": "...", "note": "..."
   },
   "items": 0,
@@ -76,6 +76,7 @@
 ```
 
 - 先按路径组件分组。同一范围无冲突时只计最外层，保留子项明细。名称前缀相同的兄弟目录互不覆盖。冲突项标 `ledger_status=pending`，其他条目分别标 `counted` 或 `covered`。`pending_count` 只含待核对的绿黄项。只有实际入账项进入筛选小计。绿黄合计等于候选总量。
+- `denied_dirs` 和分卷 `denied` 记录实际遇到的拒绝访问次数。没有计数能力的数据源填 `null`，仅在目录遍历确实统计到零次时填 `0`。多数据源的正数只统计已记录的拒绝，不能推算未读字节数。`links_skipped` 单独记录跳过的链接。
 - 六个执行状态桶**互斥**，之和等于 `candidate_total`；`SpaceLedger.check_exclusive()` 会校验，冲突写进 `errors` 与报告提示。
 - `red` 不进候选账本，单独放 `not_recommended_total`，注明「不计入候选可释放空间」。
 - `coverage` 是**扫描覆盖**，不是候选桶。`status != complete` 时，未读取区域只能写「未知」，不能写 0，也不计入候选可释放。`permission_blocked` 只表示候选路径本身权限不足，不能拿来解释整盘盲区。

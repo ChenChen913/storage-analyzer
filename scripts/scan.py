@@ -26,6 +26,7 @@ import sys
 import time
 import csv
 
+import contracts
 import device_info
 import inventory
 import statefile
@@ -673,7 +674,7 @@ def scan_windows(opts):
                 "es_path": es, "wiztree_path": wz, "drives": drives,
                 "files_scanned": 0, "reused_csv": [],
                 "drives_detail": [], "fallback_reasons": [],
-                "denied_dirs": 0, "errors": [], "partial": False,
+                "denied_dirs": None, "errors": [], "partial": False,
                 "caveats": [], "limited": False, "suspect": False,
                 "wiztree_admin": bool(opts.get("wiztree_admin"))}
     used = set()
@@ -681,7 +682,7 @@ def scan_windows(opts):
     for drive in drives:
         csv_path = os.path.join(tmpdir, "scan_%s.csv" % drive[0])
         detail = {"drive": drive, "source": None, "files": 0, "reused": False,
-                  "denied": 0, "status": "ok", "fallbacks": [], "errors": []}
+                  "denied": None, "status": "ok", "fallbacks": [], "errors": []}
         reuse = None
         if opts.get("reuse_csv"):
             ident = inventory.csv_identity(csv_path)
@@ -741,7 +742,8 @@ def scan_windows(opts):
                     print("%s 盘回退全盘遍历（无可用索引工具），耗时较长" % drive,
                           file=sys.stderr)
                     wstats = walk_export_csv(drive, csv_path)
-                    detail["denied"] += wstats["denied"]
+                    detail["denied"] = wstats["denied"]
+                    detail["links_skipped"] = wstats.get("links_skipped")
                     detail["errors"] = list(wstats["errors"])
                     if wstats["files"] > 0:
                         picked = "walk"
@@ -787,9 +789,9 @@ def scan_windows(opts):
             coverage["partial"] = True
             coverage["caveats"].append("%s 复用的清单与本盘不匹配（0 个文件），本盘未计入"
                                        % drive)
-        coverage["denied_dirs"] += detail["denied"]
         coverage["errors"].extend(detail["errors"])
-        if detail["denied"]:
+        if detail["denied"] or detail["errors"]:
+            detail["partial"] = True
             coverage["partial"] = True
         if detail["fallbacks"]:
             pairs = "；".join("%s: %s" % (x["source"], x["reason"])
@@ -832,6 +834,7 @@ def scan_windows(opts):
     coverage["method"] = "+".join(
         s for s in ("everything", "wiztree", "walk") if s in used) \
         or ("reused" if reused_drives else "none")
+    coverage = contracts.coverage_facts(coverage)
     if "walk" in used and source == "auto":
         if not es and not wz:
             print("提示：未检测到 Everything / WizTree，已回退全盘遍历。"
@@ -943,9 +946,9 @@ def main():
             "coverage": {"method": "du", "drives": ["/"],
                          "files_scanned": None,
                          "drives_detail": [{"drive": "/", "source": "du",
-                                            "files": None, "denied": 0,
+                                            "files": None, "denied": None,
                                             "status": "ok"}],
-                         "fallback_reasons": [], "denied_dirs": 0,
+                         "fallback_reasons": [], "denied_dirs": None,
                          "errors": [], "partial": False, "complete": None,
                          "note": "macOS 用 du 统计目标目录，非全盘文件清单"},
             "temp_artifacts": {"dir": _tf.gettempdir(), "files": [],
