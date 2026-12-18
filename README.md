@@ -32,13 +32,13 @@ python storage_analyzer.py analyze --scan examples/round2.json --previous state/
 
 - 生成命令加 `--template classic` 即可切回[原版布局](assets/report-preview.png)。两个版本共用同一份空间账本。
 - 运行 `python scripts/server.py examples/reviewed.json --read-only`，根路径和 `/v4` 打开第四版。右上角的「文件操作」通往经典版 `/classic`，权限仍由本地服务控制。
-- 导出的独立 HTML 保留整份报告，不含操作令牌。CSV 仅导出筛选结果。分享前请检查个人路径和设备信息。
+- 普通 HTML 导出保留整份报告，CSV 导出保留当前筛选结果。分享时选「导出脱敏副本」生成 `storage-shared.html`。副本会隐藏名称、路径、设备、备注、历史和命令，仍保留大小、数量、分级和状态。请检查这些数字能否公开。
 - 换电脑打开报告仍显示扫描时记录的设备。只有 CSV 来自当前电脑时，才给 `analyze --csv` 加 `--local-device` 读取本机设备及卷的当前信息。
 
 | 平台 | 原生扫描 | 离线报告 |
 |---|---|---|
 | Windows | `analyze --drives C,D` 指定盘符，`--live` 使用默认扫描范围 | 支持 |
-| macOS | `analyze --live` 用 du 读取目标目录，无全盘 CSV | 支持 |
+| macOS | `analyze --live` 查看常用位置，`analyze --roots` 逐文件统计指定目录或挂载卷 | 支持 |
 | Linux | 不支持 | 支持导入已有清单 |
 
 统一入口 `python storage_analyzer.py analyze` 还可接 `--csv 清单.csv` 或 `--scan 扫描.json`。只有 CSV 时按覆盖未知处理。草稿基于目录规则和最大的 30 个其他叶目录，全部先标黄灯，无操作授权。两个子命令均支持 `--probe`、`--previous` 和 `--registry`。
@@ -75,7 +75,7 @@ python storage_analyzer.py analyze --scan examples/round2.json --previous state/
 前置要求：
 
 - Python 3，仅用标准库，无需 `pip install`
-- Windows 和 macOS 支持本机扫描。macOS 已做[实机验证](references/macos-review.md)，Finder 授权和真实废纸篓交互待验。Linux 支持离线分析
+- Windows 和 macOS 支持本机扫描。macOS 已做[实机验证](references/macos-review.md)，已验证 Finder 移入及恢复临时文件。首次授权弹窗仍待验证。Linux 支持离线分析
 - 可选：Everything 的 `es.exe` 或 WizTree 的 `WizTree64.exe`，装了扫描会快很多
 
 仓库不含安装脚本。把整个目录放进宿主 Agent 的 skills 路径即可，本机实测位置是 `~/.agents/skills/storage-analyzer`。
@@ -87,6 +87,18 @@ python storage_analyzer.py analyze --scan examples/round2.json --previous state/
 ```sh
 python3 storage_analyzer.py analyze --live
 ```
+
+要看下载目录中的单个大文件、文件类型和两轮增减，可用以下命令。两轮之间可隔一段时间，保留同一个 `run_dir`。第二轮打开 `$run_dir/second/report.html`。
+
+```sh
+run_dir=$(mktemp -d)
+python3 storage_analyzer.py analyze --roots ~/Downloads --inventory-out "$run_dir/files.csv" --out-dir "$run_dir/first"
+python3 storage_analyzer.py analyze --roots ~/Downloads --previous "$run_dir/first/report.html" --out-dir "$run_dir/second"
+```
+
+`--roots` 可同时指定多个互不包含的目录，例如 `--roots ~/Downloads "/Volumes/备份盘/项目"`。默认每个目录显示最大的 40 个直接子项。用 `--top 80 --min-mb 10` 调整明细，文件汇总仍统计所有已读普通文件。只需报告时可省略 `--inventory-out`。CSV 含完整路径，请使用扫描范围之外的新文件名。
+
+`--live` 摘要按分配空间筛选，`--roots` 按每个路径的逻辑字节数统计。两种口径均标记部分覆盖。只有两轮指定范围、目录身份和门槛一致且读取成功时，才对比两轮都列出的同类项目。详见 [Mac 扫描指南](references/macos.md)。
 
 若需要保存原始分组摘要，可用下列命令完成同一轮分析。每次运行使用新目录。
 
@@ -316,7 +328,7 @@ CI 在 `.github/workflows/tests.yml`：Ubuntu + Windows + macOS 矩阵，Python 
 ## 已知限制
 
 - **Linux 不支持**：`scan.py` 遇到 Linux 直接返回 `unsupported_platform`。
-- **macOS** 的原生扫描不生成全盘 CSV。两轮摘要不能直接推算目录增减。Windows 的 Restart Manager、系统更新和待重启检测在 Mac 上不可用，缺少证据时状态为 `unknown`。详见[实机评审与改进计划](references/macos-review.md)。
+- **macOS** 的默认摘要不能直接推算增减。对比时使用 `--roots` 和上一轮原始报告。Windows 的 Restart Manager、系统更新和待重启检测在 Mac 上不可用，缺少证据时状态为 `unknown`。详见[实机评审与改进计划](references/macos-review.md)。
 - **非管理员权限有盲区**：WizTree 普通权限读不到 `WindowsApps` 等受保护目录，此时 `coverage.limited=true`；卷影副本 `System Volume Information` 始终读不到，总量会有差额。
 - **L3 保护会让一部分真实垃圾也删不掉**：Downloads 里的安装包、桌面临时文件、`Documents` 下的大目录，即使报告列出来也只能人工处理。这是刻意的取舍——宁可少删，不可误删。
 - **执行状态探测有采样上限**：大目录只抽样前 200 个文件、2 层深度，深处被占用的文件可能漏判；`likely_available` 只表示「现在可以试」。

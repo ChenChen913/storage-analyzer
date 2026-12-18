@@ -1,6 +1,10 @@
 # 验证记录与复跑方法
 
-## macOS 实机 · 2026-12-18
+## macOS 实机第二轮 · 2026-12-18
+
+Python 3.9.6 与 3.13.16 各运行 249 项，230 项通过、19 项跳过、0 项失败。默认跳过的真实 Finder 用例单独运行通过。验证了选定目录、双卷增减、读取受限、特殊文件名、脱敏导出及小目录性能。详见[验收结果和测试边界](macos-review.md#第二轮改进与验收)。
+
+## macOS 实机第一轮 · 2026-12-18
 
 [实机评审与改进计划](macos-review.md)记录了 Apple Silicon 上的两轮只读扫描、WebKit 交互、部分读取、进程采集、临时文件恢复和性能对照。Python 3.9.6 与 3.13.16 每轮 239 项，221 项通过、18 项跳过，无失败或错误。[修复后的三平台检查](https://github.com/ChenChen913/storage-analyzer/actions/runs/50233354723)均通过。
 
@@ -54,11 +58,11 @@ Windows 11、Python 3.13.3、Node.js 24。编译统一入口和脚本后执行 `
 - [test_trash_failure_and_cancel_reported](../tests/test_storage_analyzer.py) 模拟用户取消和系统报错，验证没有降级为永久删除。
 - Ubuntu 只验证通用逻辑及离线导入。原生整机扫描支持范围仍为 Windows 和 macOS。
 
-托管 runner 不覆盖用户桌面的 Finder 自动化权限弹窗。真实回收站及废纸篓操作不在本次验证范围内。
+托管 runner 不覆盖用户桌面的 Finder 自动化权限弹窗。托管测试不操作真实回收站或废纸篓。
 
 ## 本地复跑
 
-在仓库根目录运行。保持 `SA_REAL_RECYCLE` 未设置或值为 `0`。需要 Node.js 才会执行模板渲染测试。
+在仓库根目录运行。保持 `SA_REAL_RECYCLE` 和 `SA_REAL_FINDER` 未设置或值为 `0`。需要 Node.js 才会执行模板渲染测试。
 
 ```sh
 python -m unittest tests.test_verify tests.test_report tests.test_workflow -v

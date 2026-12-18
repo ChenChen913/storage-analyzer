@@ -32,13 +32,13 @@ To try the two-volume example below, run `python storage_analyzer.py report --an
 
 - Add `--template classic` to any report command for the [original layout](assets/report-preview.png). Both templates share the same ledger.
 - `python scripts/server.py examples/reviewed.json --read-only` serves V4 at `/` and `/v4`. **文件操作** opens the classic controls at `/classic`. The server still enforces all permissions.
-- Offline HTML exports include the whole report without action credentials. CSV exports follow filters. Review personal paths and device details before sharing either file.
+- Normal HTML exports include the full report. CSV exports follow filters. Choose **导出脱敏副本** to create `storage-shared.html` with anonymous labels and no paths, device details, history, commands or notes. Check whether the remaining sizes, counts, tiers and statuses are suitable for sharing.
 - Reports retain the source computer’s identity. Add `--local-device` to `analyze --csv` only for an inventory from the current computer. This reads current device and volume metadata.
 
 | Platform | Native scan | Offline report |
 |---|---|---|
 | Windows | `analyze --drives C,D` or `analyze --live` | Yes |
-| macOS | `analyze --live` uses du for selected directories | Yes |
+| macOS | `analyze --live` for common locations or `analyze --roots` for selected folders or volumes | Yes |
 | Linux | Unsupported | Yes |
 
 Use `python storage_analyzer.py analyze --scan scan.json` or `--csv inventory.csv` to import existing data. A standalone CSV has unknown coverage. Directory rules and up to 30 other large leaf directories produce manual-review items without cleanup permissions. Both commands accept `--probe`, `--previous` and `--registry`.
@@ -76,7 +76,7 @@ The author's direct motivation: a cleanup tool that an agent can drive directly 
 Requirements:
 
 - Python 3, standard library only, no `pip install`
-- Windows and macOS support native scans. See the [Mac validation notes](references/macos-review.md). Finder authorization and real Trash operations remain untested. Linux supports offline analysis.
+- Windows and macOS support native scans. See the [Mac validation notes](references/macos-review.md). Finder moved and restored a disposable file on an authorized Mac. The first-use prompt remains untested. Linux supports offline analysis.
 - Optional: Everything's `es.exe` or WizTree's `WizTree64.exe` — scans are much faster with either
 
 The repository ships no installer. Put the whole directory into your agent's skills path; on the machine this was developed on it lives at `~/.agents/skills/storage-analyzer`.
@@ -88,6 +88,18 @@ Run this from the repository root. The command prints the path to the local repo
 ```sh
 python3 storage_analyzer.py analyze --live
 ```
+
+For a file inventory and growth comparison, keep the first report and repeat the scan later in the same shell.
+
+```sh
+run_dir=$(mktemp -d)
+python3 storage_analyzer.py analyze --roots ~/Downloads --inventory-out "$run_dir/files.csv" --out-dir "$run_dir/first"
+python3 storage_analyzer.py analyze --roots ~/Downloads --previous "$run_dir/first/report.html" --out-dir "$run_dir/second"
+```
+
+Select one or more non-overlapping paths, for example `--roots ~/Downloads "/Volumes/My Disk/Projects"`. The default list shows the 40 largest direct children per root. Use `--top 80 --min-mb 10` to change the list. File statistics still cover all regular files read. The optional `--inventory-out` CSV contains full paths and requires a new file outside the scan roots.
+
+The default summary uses allocated space. Selected scans use logical bytes per path and skip symlinks and nested mounts. Both have partial coverage. Comparisons require successful scans, matching root identities and thresholds, and a later measurement. Only matching paths of the same type receive deltas.
 
 To keep the original directory summary, use these commands for a single scan in a fresh directory.
 
@@ -317,7 +329,7 @@ Only inventories younger than 24 hours are reused by default (`--max-csv-age`). 
 ## Known limitations
 
 - **Linux is unsupported**: `scan.py` returns `unsupported_platform` there.
-- **macOS** collects selected directory summaries without a full file inventory. These summaries lack the coverage required to infer changes between scans. Windows Restart Manager and Windows update or reboot checks are unavailable on Mac. Missing evidence yields `unknown`.
+- **macOS** default summaries cannot establish growth. Use `--roots` and the original previous report for comparisons. Windows Restart Manager and Windows update or reboot checks are unavailable on Mac. Missing evidence yields `unknown`.
 - **Blind spots without admin rights**: a normal-privilege WizTree export cannot read `WindowsApps` and similar protected directories, and then `coverage.limited=true`. Volume Shadow Copy storage (`System Volume Information`) is never readable, so totals show a gap.
 - **L3 protection also blocks some real junk**: installers in Downloads, temp files on the Desktop, large folders under `Documents` can only be handled by hand. This is a deliberate trade-off — fewer deletions, fewer mistakes.
 - **Probing has sampling limits**: large directories are sampled (200 files, depth 2), so a lock deep inside may be missed. `likely_available` only means "you can try now".

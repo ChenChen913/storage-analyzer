@@ -1,6 +1,6 @@
 # 增量审计指南（v3 + 0.4.0 自适应强度）
 
-> 本文件是 SKILL.md Step 1.5 的展开说明。仅 Windows 适用：四个工具依赖全盘清单 CSV（Everything / WizTree / walk 三种数据源格式一致）与 Windows 注册表/目录布局，macOS 没有 CSV 通路，直接跳过进入 Step 2。
+> 本文件是 SKILL.md Step 1.5 的展开说明。仅 Windows 适用：四个工具依赖全盘清单 CSV（Everything / WizTree / walk 三种数据源格式一致）与 Windows 注册表/目录布局，macOS 指定目录清单不适用此 Windows 流程，直接跳过进入 Step 2。
 
 扫描完成后、人工分析开始前，依次跑增量工具。它们解决的是六轮实战暴露的结构性问题：跨轮失忆、成套清理失败、卸载残留无人认领、没审过的应用被 TopN 挤掉。0.4.0 起先由 `audit.py` 决定这一轮该花多少力气。
 

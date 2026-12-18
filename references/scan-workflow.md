@@ -93,7 +93,14 @@ run_dir=$(mktemp -d)
 python3 scripts/scan.py --out "$run_dir/storage_scan.json"
 ```
 
-macOS 通过 `du` 读取指定位置，始终为部分覆盖。另一个卷出现在容量卡片中不代表已扫描它的内容。详见[实机评审](macos-review.md)。
+默认摘要按分配块或 `du` 统计。逐文件分析可改用下面的命令。报告可直接使用 JSON 中的汇总，CSV 仅在指定 `--inventory-out` 时生成。
+
+```bash
+python3 scripts/scan.py --roots ~/Downloads --top 40 --min-mb 0 --out "$run_dir/selected.json"
+python3 storage_analyzer.py analyze --scan "$run_dir/selected.json" --out-dir "$run_dir/selected"
+```
+
+两种方式始终为部分覆盖。另一个卷出现在容量卡片中不代表已扫描它的内容。详见[实机评审](macos-review.md)。
 
 ## 覆盖保证与输出
 
@@ -109,7 +116,7 @@ Windows 每轮分析必须确认输出里有 `coverage` 字段（`method` = ever
 `scan.py` 自动识别系统（`sys.platform`）：
 
 - **Windows**：全盘清单（Everything → WizTree → os.scandir 全盘遍历），单遍聚合 drive_root(depth2/3)、big_files、installers、cache_dirs、updater_dirs、version_dirs、recycle_bin、dev_caches、running_apps；`system.disks` 含所有盘符（C:、D:……）；输出含 `coverage`（method/es_path/wiztree_path/drives/files_scanned）与 `temp_artifacts`（本轮临时 CSV 清单）。
-- **macOS**：扫 home、library、caches、containers、group_containers、app_support、applications、downloads、dev_caches，用 `du` 算大小；输出含 `coverage.method=du`。
+- **macOS**：扫 home、library、caches、containers、group_containers、app_support、applications、downloads、dev_caches，默认摘要为 `coverage.method=du`。指定 `--roots` 时改为 `method=walk` 和 `scope=mac_roots`，包括每个目标的读取结果。
 
 输出 JSON 结构：`system` + `groups` + `coverage` + `temp_artifacts` + `_hierarchy`。读取受限时说明已知的错误，遗漏体量按未知处理。Mac 上的失败次数可能来自重叠分组，不换算为独立目录数。
 

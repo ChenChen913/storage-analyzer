@@ -115,7 +115,7 @@ python scripts/scan.py --out "%TEMP%\storage_scan.json"
 python3 scripts/scan.py --out "$run_dir/storage_scan.json"
 ```
 
-**macOS** 确认 `coverage.method=du`、`partial=true`、`complete=false`。说明只统计指定位置，并列出 `coverage.errors`。没有全盘 CSV，跳过依赖全盘清单的规则、应用登记和增量审计，直接进入 Step 2。具体分级见 [macOS 指南](references/macos.md)。
+**macOS** 默认摘要为 `coverage.method=du`。用户指定目录或挂载卷时可用 `python3 scripts/scan.py --roots ~/Downloads --out "$run_dir/storage_scan.json"`，把示例路径换成用户指定的目录。此时 `method=walk`、`scope=mac_roots`，按逻辑大小汇总，检查每个根的读取和截断状态。两种方式都应为 `partial=true`、`complete=false`。说明只统计指定位置，并列出 `coverage.errors`。没有全盘 CSV，跳过依赖全盘清单的规则、应用登记和增量审计，直接进入 Step 2。具体分级见 [macOS 指南](references/macos.md)。
 
 **Windows** 必须确认输出里有 `coverage`（`method` = everything / wiztree / walk，混用形如 `everything+walk`；含 `es_path` / `wiztree_path` / `drives` / `files_scanned` / `partial` / `complete` / `caveats` / `limited` / `suspect` / `reused` / `fresh`），以及 `scan_id` / `scan_started_at` / `scan_finished_at` / `file_inventory`（CSV 身份：路径、字节数、mtime、行数）。以下三种情况必须在对话摘要里如实说明，不得宣称“全盘完整覆盖”：
 
@@ -159,7 +159,7 @@ python scripts/registry.py diff --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv"
 - **分析顺序**：未审查应用清单 > diff 增量 > orphans > rules 命中组 > 全量 TopN 兜底。
 - 每个定性目录立刻 `registry.py mark <路径> <green|yellow|red|keep> "<理由>"`；每个看完的应用立刻 `apps.py mark <key> --note "<结论>"`。
 - 首轮先 `registry.py baseline`；分析结束后再跑一次固化本轮状态。
-- **多盘 CSV 必须全传**，只传 C 盘会把 D 盘目录误标成“已删除”。macOS 无 CSV 通路，跳过本步。
+- **多盘 CSV 必须全传**，只传 C 盘会把 D 盘目录误标成“已删除”。macOS 指定目录清单覆盖有限，跳过这一步 Windows 增量审计。
 - 完整说明与输出字段见 [incremental-audit.md](references/incremental-audit.md)。
 
 ### Step 2 分析与分级
@@ -275,7 +275,7 @@ python scripts/growth.py --csv "%TEMP%\scan_C.csv" --days 30 --min-mb 100 --out 
 - **保留策略（0.4.0）**：留下的 CSV 默认 24 小时后就不能再被 `--reuse-csv` 复用（`--max-csv-age` 生效）。要么在窗口内复扫，要么重扫——不要拿一周前的 CSV 说「今天的结果」。
 - 删除后按复扫证据说明路径和卷变化；保留则告知位置、总体量、可复用截止时间和下次删除时机。
 - `%TEMP%` 里还有 `probe_*` / `verify_*` 之类临时 JSON 时，一并按同样规则询问。
-- macOS 不生成全盘 CSV。同理在本轮结束后询问如何处置本轮保存的扫描及体检 JSON。
+- macOS 默认不生成 CSV。本轮结束后询问如何处置扫描和体检 JSON 以及可选的文件清单。
 
 ## 输出契约与异常处理
 
@@ -318,7 +318,7 @@ python scripts/growth.py --csv "%TEMP%\scan_C.csv" --days 30 --min-mb 100 --out 
 ## 平台状态
 
 - **Windows**：本仓库维护者实测（Windows 11 + Python 3.11/3.12 + PowerShell 7）。`scan.py` 已实测 Everything、WizTree、walk 三种数据源与增量审计；`server.py` 报告渲染正常，回收站删除已实测普通文件、中文与空格文件名、空目录、非空目录、只读文件与批量逐项结果，用户取消、文件被占用、超长路径、网络盘未覆盖。0.4.0 的 `environment.py` / `probe.py` / `verify.py` / `audit.py` / `growth.py` 已在本机跑通，Restart Manager 与待重启判定**只在 Windows 11 单机验证过**，不同版本行为可能差异。
-- **macOS** 已做[实机只读扫描与 WebKit 验证](references/macos-review.md)。Finder 自动化授权弹窗、真实废纸篓交互待验。原生扫描没有全盘 CSV。Windows Restart Manager、系统更新和待重启检测不适用，缺乏证据时状态为 `unknown`。
+- **macOS** 已做[实机只读扫描与 WebKit 验证](references/macos-review.md)。Finder 已实测临时文件移入与恢复，首次授权弹窗待验。`--roots` 可导出已读文件清单。Windows Restart Manager、系统更新和待重启检测不适用，缺乏证据时状态为 `unknown`。
 - **Linux**：不支持，`scan.py` 显式返回 `unsupported_platform`。
 - 详细踩坑见 [lessons-learned-windows.md](references/lessons-learned-windows.md)，历史案例见 [win11-case-study-20260603.md](references/win11-case-study-20260603.md)、[win11-cleanup-case-20260618.md](references/win11-cleanup-case-20260618.md)、[win11-optimization-case-20260715.md](references/win11-optimization-case-20260715.md)。
 
