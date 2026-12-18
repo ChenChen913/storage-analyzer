@@ -26,7 +26,7 @@ python3 --version  # 较少见，但也可能
 
 记住哪个命令可用，后续所有示例中 `python3` 均替换为该命令。若三者都失败，提示用户先安装 Python 3（https://www.python.org/downloads/windows/，安装时勾选“Add Python to PATH”）。
 
-macOS 自带 python3，无需此步。
+macOS 请先运行 `python3 --version` 确认可用。
 
 ## 数据源与选择规则
 
@@ -89,14 +89,15 @@ wait
 **macOS：**
 
 ```bash
-python3 scripts/scan.py > /tmp/storage_scan.json
+run_dir=$(mktemp -d)
+python3 scripts/scan.py --out "$run_dir/storage_scan.json"
 ```
 
-macOS 单盘（/），`du` 速度快，但多卷（外置盘等）同理并行。
+macOS 通过 `du` 读取指定位置，始终为部分覆盖。另一个卷出现在容量卡片中不代表已扫描它的内容。详见[实机评审](macos-review.md)。
 
 ## 覆盖保证与输出
 
-每轮分析必须确认输出里有 `coverage` 字段（`method` = everything / wiztree / walk，混用时形如 `everything+walk`；另含 `es_path` / `wiztree_path` / `drives` / `files_scanned` / `reused` / `fresh`），以及 `scan_id` / `scan_started_at` / `scan_finished_at` / `file_inventory`（每份 CSV 的路径、字节数、mtime、行数）。全盘清单 + 大文件 TopN 兜底是“不遗漏”的最低保障；只基于固定目标列表的分析一律视为不完整（教训见 [lessons-learned-windows.md](lessons-learned-windows.md) 4.1）。
+Windows 每轮分析必须确认输出里有 `coverage` 字段（`method` = everything / wiztree / walk，混用时形如 `everything+walk`；另含 `es_path` / `wiztree_path` / `drives` / `files_scanned` / `reused` / `fresh`），以及 `scan_id` / `scan_started_at` / `scan_finished_at` / `file_inventory`（每份 CSV 的路径、字节数、mtime、行数）。全盘清单 + 大文件 TopN 兜底是“不遗漏”的最低保障；只基于固定目标列表的分析一律视为不完整（教训见 [lessons-learned-windows.md](lessons-learned-windows.md) 4.1）。
 
 **复用清单的校验（0.4.0）**：
 
@@ -110,7 +111,7 @@ macOS 单盘（/），`du` 速度快，但多卷（外置盘等）同理并行�
 - **Windows**：全盘清单（Everything → WizTree → os.scandir 全盘遍历），单遍聚合 drive_root(depth2/3)、big_files、installers、cache_dirs、updater_dirs、version_dirs、recycle_bin、dev_caches、running_apps；`system.disks` 含所有盘符（C:、D:……）；输出含 `coverage`（method/es_path/wiztree_path/drives/files_scanned）与 `temp_artifacts`（本轮临时 CSV 清单）。
 - **macOS**：扫 home、library、caches、containers、group_containers、app_support、applications、downloads、dev_caches，用 `du` 算大小；输出含 `coverage.method=du`。
 
-输出 JSON 结构：`system` + `groups` + `coverage` + `temp_artifacts` + `_hierarchy`。读不到的目录标 `denied`，需在报告里列出并提示遗漏体量。
+输出 JSON 结构：`system` + `groups` + `coverage` + `temp_artifacts` + `_hierarchy`。读取受限时说明已知的错误，遗漏体量按未知处理。Mac 上的失败次数可能来自重叠分组，不换算为独立目录数。
 
 - **Windows 扫描耗时**：Everything 后端约十几秒/盘；WizTree 读数秒级到分钟级（视缓存与权限）；无索引工具时 walk 回退数分钟到数十分钟（百万文件级）。先告知用户预计时间。
 

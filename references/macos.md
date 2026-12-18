@@ -1,19 +1,20 @@
 # macOS 数据布局与分级参考
 
-分析 macOS 扫描结果时读这份。讲"东西存在哪、怎么辨认、归哪一级"。
+原生扫描覆盖指定位置，自动草稿统一进入黄灯。下面的建议用于复核，不能单凭路径授予操作权限。先确认数据用途、是否可再生成和用户的保留决定。详见[实机验证及改进计划](macos-review.md)。
 
 ## 关键目录
 
-| 目录 | 装什么 | 典型分级 |
+| 目录 | 复核重点 | 建议 |
 |---|---|---|
-| `~/Library/Caches/*` | 应用/工具缓存（浏览器、Homebrew、pip、playwright） | 🟢 可自动清 |
-| `~/.cache/*`、`~/.npm`、`~/.cargo`、`~/.gradle`、`~/.m2` | 开发缓存 | 🟢 |
-| `~/Library/Developer/Xcode/DerivedData`、`CoreSimulator` | Xcode 构建/模拟器 | 🟢 |
-| `~/Library/Containers/<UUID 或 bundleid>` | 沙盒应用数据（聊天记录、离线视频、设置） | 🟡 多为用户数据 |
-| `~/Library/Application Support/*` | 应用数据（Chrome Profile、Claude VM、飞书） | 🟡 |
-| `~/Downloads` 里的 .dmg/.pkg | 安装包残留 | 🟢 |
-| `/Applications/*.app` | 应用本体 | 🔴 仅当重复/想卸时上灯，否则归蓝色 |
-| 系统文件、APFS 本地快照 | 系统 | 不上灯，归蓝色"系统及其他" |
+| `~/Library/Caches/*` | 确认所属应用、离线内容和可再生成性 | 🟡 有证据表明是纯缓存后才考虑绿灯 |
+| `~/.cache`、`~/.npm`、`~/.cargo`、`~/.gradle`、`~/.m2` | 开发工具目录可能混有配置和本地安装内容 | 🟡 按具体子目录核对，保留根目录 |
+| `~/Library/Developer/Xcode/DerivedData` | 核对项目和构建状态 | 🟡 仅考虑可重建的产物 |
+| `~/Library/Developer/CoreSimulator` | 核对模拟器设备和测试数据 | 🟡 通过开发工具管理设备，保留根目录 |
+| `~/Library/Containers/*`、`~/Library/Group Containers/*` | 应用数据、聊天记录、离线文件、设置 | 🟡 先确认内容及备份 |
+| `~/Library/Application Support/*` | 应用配置和本地数据 | 🟡 优先用应用内的存储管理 |
+| `~/Downloads` 中的安装包 | 下载目录受个人数据规则保护 | 🟡 仅提示用户人工处理 |
+| `/Applications/*.app` | 应用本体和版本 | 🔴 走应用卸载流程 |
+| 系统文件、APFS 本地快照 | 与应用目录分开说明 | 不计入可清理目录 |
 
 ## 辨认"神秘 UUID 容器"
 
@@ -26,9 +27,9 @@
 
 - 系统"可清除空间"磁盘紧张时自动回收
 - 重启释放部分 swap / 临时快照
-- `brew cleanup --prune=all`、清 Xcode DerivedData
+- 通过工具自带的管理功能检查 Homebrew 缓存和 Xcode 构建产物
 - 调整 Time Machine 本地快照保留策略
 
 ## 删除机制
 
-`server.py` 在 macOS 用 osascript 调访达入废纸篓；首次弹自动化授权，点允许。
+`server.py` 借助 `osascript` 请求访达移入废纸篓。首次请求可能需要用户决定是否允许自动化。拒绝或取消后应报告失败并保留原文件。真实交互仍待验证。

@@ -75,12 +75,30 @@ python storage_analyzer.py analyze --scan examples/round2.json --previous state/
 前置要求：
 
 - Python 3，仅用标准库，无需 `pip install`
-- Windows 为主；macOS 核心脚本由 GitHub macOS runner 测试（Finder 授权等人工交互未验）；Linux 不支持扫描
+- Windows 和 macOS 支持本机扫描。macOS 已做[实机验证](references/macos-review.md)，Finder 授权和真实废纸篓交互待验。Linux 支持离线分析
 - 可选：Everything 的 `es.exe` 或 WizTree 的 `WizTree64.exe`，装了扫描会快很多
 
 仓库不含安装脚本。把整个目录放进宿主 Agent 的 skills 路径即可，本机实测位置是 `~/.agents/skills/storage-analyzer`。
 
-四步跑完一次分析：
+### macOS 只读分析
+
+在仓库根目录运行。命令结束时会打印本地报告路径。
+
+```sh
+python3 storage_analyzer.py analyze --live
+```
+
+若需要保存原始分组摘要，可用下列命令完成同一轮分析。每次运行使用新目录。
+
+```sh
+run_dir=$(mktemp -d)
+python3 scripts/scan.py --out "$run_dir/scan.json"
+python3 storage_analyzer.py analyze --scan "$run_dir/scan.json" --out-dir "$run_dir/report"
+```
+
+Mac 扫描只覆盖指定位置，按大小和数量筛选。报告中的候选总量包含需复核的项目，实际释放量要在操作后复扫。真实报告含私人路径，分享前请检查。
+
+### Windows 全盘分析
 
 ```sh
 # 0. 环境体检（只读，几十秒）：系统版本、权限、更新/待重启、磁盘压力
@@ -298,7 +316,7 @@ CI 在 `.github/workflows/tests.yml`：Ubuntu + Windows + macOS 矩阵，Python 
 ## 已知限制
 
 - **Linux 不支持**：`scan.py` 遇到 Linux 直接返回 `unsupported_platform`。
-- **macOS 仅 CI 验证**：核心脚本由 GitHub macOS runner 测试（按环境跳过），但 Finder 自动化授权、真实废纸篓交互、`scan.py` 的 macOS 扫描分支没有人工操作验证；`probe.py` 的 Restart Manager、`environment.py` 的更新/待重启检测在 macOS 上仍返回 `unknown` 或不适用。
+- **macOS** 的原生扫描不生成全盘 CSV。两轮摘要不能直接推算目录增减。Windows 的 Restart Manager、系统更新和待重启检测在 Mac 上不可用，缺少证据时状态为 `unknown`。详见[实机评审与改进计划](references/macos-review.md)。
 - **非管理员权限有盲区**：WizTree 普通权限读不到 `WindowsApps` 等受保护目录，此时 `coverage.limited=true`；卷影副本 `System Volume Information` 始终读不到，总量会有差额。
 - **L3 保护会让一部分真实垃圾也删不掉**：Downloads 里的安装包、桌面临时文件、`Documents` 下的大目录，即使报告列出来也只能人工处理。这是刻意的取舍——宁可少删，不可误删。
 - **执行状态探测有采样上限**：大目录只抽样前 200 个文件、2 层深度，深处被占用的文件可能漏判；`likely_available` 只表示「现在可以试」。

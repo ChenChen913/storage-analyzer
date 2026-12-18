@@ -70,22 +70,29 @@ description: >
 - **数据按[报告契约](references/report-data-contract.md)填写。** `green`、`yellow`、`red` 是顶层数组。保留本轮 `system.device`、`system.disks`、`system.volumes` 和 `coverage`。缺失型号、容量或历史时标明未知，不用查看报告的电脑信息补齐。
 - **默认只交付一份第四版交互网页。** 将摘要、清理建议、重复文件证据和复扫结论合并进同一个 HTML。核对设备、时间、卷列表、三色分区及明细。扫描 CSV、临时 JSON 和审计状态留在工作区，不另交付清单、截图、Markdown 或第二份网页。用户明确要求时才额外导出。需要文件操作时按需启动本地服务，操作页沿用同一份分析。
 - **已清理项不再展示。** 用户授权清理后重新生成报告时，已清理的绿灯项直接从 JSON 移除。🟡/🔴 不受此限（它们代表“决策”而非“可执行操作”）。例外：用户明确说“把清理过的也列出来看看”。
+
+以下三条依赖 Windows 清单，不适用于 macOS 原生分组摘要。
+
 - **跨轮记忆（v3）。** 每轮结束必须跑 `registry.py baseline`；分析中每个 ≥20MB 目录的定性必须用 `registry.py mark` 写回；下轮从 `registry.py diff` 的增量清单开始，没跑 diff 就开始分析视为流程违规。
 - **成套清理由规则引擎兜底（v3）。** 清理候选必须先跑 `rules.py` 拿成组结果，agent 只做复核定性。禁止按文件名模式手工挑文件——实战教训：手工按文件名模式挑了少数压缩包，同目录同类文件整批漏网，下一轮成了“新发现”。
 - **审查顺序由应用登记表驱动（v3）。** 每轮先跑 `apps.py build`，把「未审查应用清单」排在 TopN 之前；看完一个应用立刻 `apps.py mark` 写回。
 
 ## 执行流程
 
-### Step 0 确认 Python 命令（Windows 特有）
+### Step 0 确认 Python 命令
 
-依次尝试 `python --version`、`py -3 --version`、`python3 --version`，记住可用的那个，后续命令用它替换。三者都失败时提示用户先安装 Python 3（https://www.python.org/downloads/windows/，勾选“Add Python to PATH”）。macOS 自带 `python3`，跳过此步。
+Windows 依次尝试 `python --version`、`py -3 --version`、`python3 --version`，记住可用的那个，后续命令用它替换。三者都失败时提示用户先安装 Python 3（https://www.python.org/downloads/windows/，勾选“Add Python to PATH”）。macOS 先运行 `python3 --version` 确认可用。
 
 ### Step 0.5 环境体检（0.4.0，只读，几十秒）
 
 全盘扫描前先采一次轻量环境状态，避免在「系统正在更新 / 待重启 / 安装器在跑」时误判候选：
 
 ```bash
+# Windows
 python scripts/environment.py --drives C,D --out "%TEMP%\storage_env.json"
+# macOS，后续步骤沿用同一个 run_dir
+run_dir=$(mktemp -d)
+python3 scripts/environment.py --out "$run_dir/storage_env.json"
 ```
 
 - 只读：不启停服务、不改注册表、不结束进程；每项检测有超时，单项失败不阻止扫描。
@@ -105,10 +112,12 @@ Windows 数据源自动降级：**Everything → WizTree → walk**，三者导�
 # Windows：全部固定盘一次分析
 python scripts/scan.py --out "%TEMP%\storage_scan.json"
 # macOS
-python3 scripts/scan.py > /tmp/storage_scan.json
+python3 scripts/scan.py --out "$run_dir/storage_scan.json"
 ```
 
-必须确认输出里有 `coverage`（`method` = everything / wiztree / walk，混用形如 `everything+walk`；含 `es_path` / `wiztree_path` / `drives` / `files_scanned` / `partial` / `complete` / `caveats` / `limited` / `suspect` / `reused` / `fresh`），以及 `scan_id` / `scan_started_at` / `scan_finished_at` / `file_inventory`（CSV 身份：路径、字节数、mtime、行数）。以下三种情况必须在对话摘要里如实说明，不得宣称“全盘完整覆盖”：
+**macOS** 确认 `coverage.method=du`、`partial=true`、`complete=false`。说明只统计指定位置，并列出 `coverage.errors`。没有全盘 CSV，跳过依赖全盘清单的规则、应用登记和增量审计，直接进入 Step 2。具体分级见 [macOS 指南](references/macos.md)。
+
+**Windows** 必须确认输出里有 `coverage`（`method` = everything / wiztree / walk，混用形如 `everything+walk`；含 `es_path` / `wiztree_path` / `drives` / `files_scanned` / `partial` / `complete` / `caveats` / `limited` / `suspect` / `reused` / `fresh`），以及 `scan_id` / `scan_started_at` / `scan_finished_at` / `file_inventory`（CSV 身份：路径、字节数、mtime、行数）。以下三种情况必须在对话摘要里如实说明，不得宣称“全盘完整覆盖”：
 
 - `caveats` 非空：说明数据源有已知盲区（Everything 索引无法独立验证、WizTree 普通权限漏受保护目录）。
 - `partial=true` 或 `limited=true`：说明有目录未读取或覆盖受限，给出重扫建议（提权 `--wiztree-admin` 或装 Everything）。
@@ -155,18 +164,21 @@ python scripts/registry.py diff --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv"
 
 ### Step 2 分析与分级
 
-先按 `system.os` 读 [windows.md](references/windows.md) 或 [macos.md](references/macos.md)。以下六条强制流程不可跳过：
+先按 `system.os` 读 [windows.md](references/windows.md) 或 [macos.md](references/macos.md)。Windows 清单按下列各项分析。macOS 使用 `groups` 与 `_hierarchy` 核对范围和父子重叠，跳过第 1、2 项的 CSV 操作。保留内容复核和登录态保护，不凭名称把开发工具根目录或整组缓存判绿。
 
 1. **建全量目录树**：用 CSV 在内存中构建完整目录树，≥15MB 节点无阈值展开；禁止只依赖 scan.py 的 TopN。
 2. **总账核对**：CSV 总量 vs `shutil.disk_usage` 实占 vs 目录树加总，三方必须对平；差额解释不了就是漏项。
 3. **定性先看内容**：禁止凭目录名推断用途；`recordings/photos/docs` 默认视为用户数据进黄灯。
 4. **清理成套**：浏览器缓存六件套 = Cache + Code Cache + GPUCache + Service Worker + Shared Dictionary + DawnCache，漏一个就是下一轮的“新发现”。
-5. **清理后必须重新导出 CSV 复扫**，逐项确认真的没了。
+5. **清理后复扫**。Windows 重新导出 CSV。macOS 按 Step 3.5 用 `verify.py` 对比目标路径，系统卷参数用 `--drive /`。
 6. **登录态逐文件快照核对**：删前后对比 `Network\Cookies` / `Login Data` / `Web Data` / `Bookmarks`。
 7. **执行状态探测（0.4.0）**：候选清单确定后、写报告前，跑一次 `probe.py`，把「能不能动」和「该不该清」分开：
 
 ```bash
+# Windows
 python scripts/probe.py --paths "<候选1>" "<候选2>" --env "%TEMP%\storage_env.json" --out "%TEMP%\probe.json"
+# macOS
+python3 scripts/probe.py --paths "<候选1>" "<候选2>" --env "$run_dir/storage_env.json" --out "$run_dir/probe.json"
 ```
 
 - Windows 用 Restart Manager 查占用进程，采样文件数有上限（大目录不会卡死）；`--no-write-probe` 可以跳过尝试写测试。
@@ -196,7 +208,7 @@ Windows 在 cmd 中运行以下命令。使用 Step 1.5 生成的 `inspect.json`
 python scripts/build_report.py "%TEMP%\storage_analysis.json" report.html --scan "%TEMP%\storage_scan.json" --env "%TEMP%\storage_env.json" --probe "%TEMP%\probe.json" --inspection "%TEMP%\inspect.json"
 ```
 
-macOS 可用 `python3 scripts/build_report.py /tmp/storage_analysis.json report.html --scan /tmp/storage_scan.json`。使用 `du` 汇总时无需提供 CSV 分析结果。Linux 支持离线导入，在确认 CSV 来自当前电脑时才使用 `analyze --csv 清单.csv --local-device`。
+macOS 可用 `python3 scripts/build_report.py "$run_dir/storage_analysis.json" report.html --scan "$run_dir/storage_scan.json" --env "$run_dir/storage_env.json" --probe "$run_dir/probe.json"`。使用 `du` 汇总时无需提供 CSV 分析结果。Linux 支持离线导入，在确认 CSV 来自当前电脑时才使用 `analyze --csv 清单.csv --local-device`。
 
 需要操作时将上述 `build_report.py` 换成 `server.py` 并省略输出文件名，保留同一轮输入。第四版「导出报告」保存完整数据，CSV 导出仅包含筛选结果。提醒用户检查设备信息和个人路径后再分享。
 
@@ -237,7 +249,7 @@ python scripts/verify.py compare --before "%TEMP%\before.json" --out "%TEMP%\aft
 
 报告生成后，在对话里用一段话给结论先行的摘要：总可释放估算（说明是估算）、最该先清的 2-3 项、风险最高的一项、以及哪些项因为被占用或需重启暂时动不了。细节让用户看网页。
 
-### Step 4.5 长期增长（用户问「为什么空间一直涨」时才跑）
+### Step 4.5 长期增长（Windows 清单，用户问「为什么空间一直涨」时才跑）
 
 ```bash
 python scripts/growth.py --csv "%TEMP%\scan_C.csv" --days 30 --min-mb 100 --out "%TEMP%\growth.json"
@@ -263,7 +275,7 @@ python scripts/growth.py --csv "%TEMP%\scan_C.csv" --days 30 --min-mb 100 --out 
 - **保留策略（0.4.0）**：留下的 CSV 默认 24 小时后就不能再被 `--reuse-csv` 复用（`--max-csv-age` 生效）。要么在窗口内复扫，要么重扫——不要拿一周前的 CSV 说「今天的结果」。
 - 删除后按复扫证据说明路径和卷变化；保留则告知位置、总体量、可复用截止时间和下次删除时机。
 - `%TEMP%` 里还有 `probe_*` / `verify_*` 之类临时 JSON 时，一并按同样规则询问。
-- macOS 只有调用方保存的 scan JSON（如 `/tmp/storage_scan.json`），同理在本轮结束后询问。
+- macOS 不生成全盘 CSV。同理在本轮结束后询问如何处置本轮保存的扫描及体检 JSON。
 
 ## 输出契约与异常处理
 
@@ -271,8 +283,9 @@ python scripts/growth.py --csv "%TEMP%\scan_C.csv" --days 30 --min-mb 100 --out 
 
 | 场景 | 表现 | 处理 |
 |------|------|------|
-| `scan.py` 正常 | stdout 或 `--out` 的 JSON，`coverage.complete=true` | 进入 Step 1.5 |
-| 覆盖受限 | `coverage.partial` / `limited=true` + `caveats` | 摘要如实说明，建议提权重扫或换 Everything |
+| Mac 目标目录扫描 | `coverage.method=du`，始终部分覆盖 | 记录扫描范围与读取失败，跳过 CSV 审计 |
+| Windows 全盘扫描 | stdout 或 `--out` 的 JSON，`coverage.complete=true` | 进入 Step 1.5 |
+| Windows 覆盖受限 | `coverage.partial` / `limited=true` + `caveats` | 摘要如实说明，建议提权重扫或换 Everything |
 | 结果可疑 | `coverage.suspect=true`，文件数为 0 | 换数据源重扫，禁止据此出清理建议 |
 | 已有扫描在跑 | stderr 提示 `state/scan.lock` 被占用，退出码 2 | 等前一个扫描结束，不要并行硬跑 |
 | Everything 失败 | `fallback_reasons` 有记录，自动降级 WizTree / walk | 向用户说明原因，不得静默忽略 |
@@ -297,7 +310,7 @@ python scripts/growth.py --csv "%TEMP%\scan_C.csv" --days 30 --min-mb 100 --out 
 ## 依赖与运行前提
 
 - 全部脚本是 **Python 3 标准库**，零第三方依赖（不用 pip install）。
-- **Windows**：默认没装 Python，需先安装 Python 3；命令用 `python` 或 `py -3`（不是 `python3`）。**macOS**：自带 `python3`、`du`、`diskutil`、`osascript`，开箱即用。
+- **Windows**：默认没装 Python，需先安装 Python 3；命令用 `python` 或 `py -3`（不是 `python3`）。**macOS** 上先确认 `python3` 可用，扫描使用 `du` 和 `diskutil`。
 - 本 skill 是 **agent 驱动**：扫描出数据后由 agent 做分级分析，不是双击即用的独立 App。
 - 自测：`python -m unittest discover -s tests -v`（按平台和权限跳过部分用例）。真实回收站用例默认跳过（避免污染用户回收站），只有设置 `SA_REAL_RECYCLE=1` 才执行；报告模板冒烟测试需要本机有 `node`，没有就跳过。
 - 性能实测（合成清单，`python tests/bench.py --rows 100000,1000000,3000000`）：10 万行聚合 0.62 s、100 万行 5.21 s、300 万行 16.0 s；树构建 0.26 / 2.68 / 8.22 s；固定 552 个树节点时峰值约 0.1 MB，目录数量增加会提高内存占用。
@@ -305,7 +318,7 @@ python scripts/growth.py --csv "%TEMP%\scan_C.csv" --days 30 --min-mb 100 --out 
 ## 平台状态
 
 - **Windows**：本仓库维护者实测（Windows 11 + Python 3.11/3.12 + PowerShell 7）。`scan.py` 已实测 Everything、WizTree、walk 三种数据源与增量审计；`server.py` 报告渲染正常，回收站删除已实测普通文件、中文与空格文件名、空目录、非空目录、只读文件与批量逐项结果，用户取消、文件被占用、超长路径、网络盘未覆盖。0.4.0 的 `environment.py` / `probe.py` / `verify.py` / `audit.py` / `growth.py` 已在本机跑通，Restart Manager 与待重启判定**只在 Windows 11 单机验证过**，不同版本行为可能差异。
-- **macOS**：上游作者的扫描 / 报告 / 废纸篓删除逻辑保留；0.4.1 的 204 项测试已在 GitHub `macos-latest` runner 全部通过（按环境跳过），临时目录、根目录 realpath、白名单词法匹配等 macOS 差异已修正。**未人工验证**：Finder 自动化授权弹窗、真实废纸篓交互、`scan.py` 的 macOS 扫描分支。macOS 无 CSV 通路，增量审计四件套、Restart Manager 分支、系统更新/待重启检测仍不适用（返回 `unsupported` 或 `unknown`）。
+- **macOS** 已做[实机只读扫描与 WebKit 验证](references/macos-review.md)。Finder 自动化授权弹窗、真实废纸篓交互待验。原生扫描没有全盘 CSV。Windows Restart Manager、系统更新和待重启检测不适用，缺乏证据时状态为 `unknown`。
 - **Linux**：不支持，`scan.py` 显式返回 `unsupported_platform`。
 - 详细踩坑见 [lessons-learned-windows.md](references/lessons-learned-windows.md)，历史案例见 [win11-case-study-20260603.md](references/win11-case-study-20260603.md)、[win11-cleanup-case-20260618.md](references/win11-cleanup-case-20260618.md)、[win11-optimization-case-20260715.md](references/win11-optimization-case-20260715.md)。
 

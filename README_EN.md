@@ -76,12 +76,30 @@ The author's direct motivation: a cleanup tool that an agent can drive directly 
 Requirements:
 
 - Python 3, standard library only, no `pip install`
-- Windows first; macOS core scripts run in GitHub macOS CI (Finder authorization and other interactive steps are not manually verified); Linux scanning is unsupported
+- Windows and macOS support native scans. See the [Mac validation notes](references/macos-review.md). Finder authorization and real Trash operations remain untested. Linux supports offline analysis.
 - Optional: Everything's `es.exe` or WizTree's `WizTree64.exe` — scans are much faster with either
 
 The repository ships no installer. Put the whole directory into your agent's skills path; on the machine this was developed on it lives at `~/.agents/skills/storage-analyzer`.
 
-Four steps for one full analysis:
+### Read-only macOS analysis
+
+Run this from the repository root. The command prints the path to the local report.
+
+```sh
+python3 storage_analyzer.py analyze --live
+```
+
+To keep the original directory summary, use these commands for a single scan in a fresh directory.
+
+```sh
+run_dir=$(mktemp -d)
+python3 scripts/scan.py --out "$run_dir/scan.json"
+python3 storage_analyzer.py analyze --scan "$run_dir/scan.json" --out-dir "$run_dir/report"
+```
+
+The Mac scanner selects locations and applies size and count thresholds. Candidate totals include items awaiting review. Measure space changes separately after cleanup. Check reports for private paths before sharing.
+
+### Windows full-drive analysis
 
 ```sh
 # 0. Environment check (read-only, tens of seconds)
@@ -299,7 +317,7 @@ Only inventories younger than 24 hours are reused by default (`--max-csv-age`). 
 ## Known limitations
 
 - **Linux is unsupported**: `scan.py` returns `unsupported_platform` there.
-- **macOS is CI-verified only**: core scripts run in GitHub macOS CI (skipped by environment), but Finder automation authorization, the real Trash, and the macOS branch of `scan.py` have not been manually exercised. Restart Manager probing and update/reboot detection still return `unknown` or are inapplicable there.
+- **macOS** collects selected directory summaries without a full file inventory. These summaries lack the coverage required to infer changes between scans. Windows Restart Manager and Windows update or reboot checks are unavailable on Mac. Missing evidence yields `unknown`.
 - **Blind spots without admin rights**: a normal-privilege WizTree export cannot read `WindowsApps` and similar protected directories, and then `coverage.limited=true`. Volume Shadow Copy storage (`System Volume Information`) is never readable, so totals show a gap.
 - **L3 protection also blocks some real junk**: installers in Downloads, temp files on the Desktop, large folders under `Documents` can only be handled by hand. This is a deliberate trade-off — fewer deletions, fewer mistakes.
 - **Probing has sampling limits**: large directories are sampled (200 files, depth 2), so a lock deep inside may be missed. `likely_available` only means "you can try now".

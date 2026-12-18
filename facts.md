@@ -81,7 +81,7 @@
 
 14. **验证过的边界事实**（可用于「已知限制」）：
     - Linux 不支持：`scan.py` 返回 `unsupported_platform`（SKILL.md「平台状态」）
-    - macOS：核心脚本与 201 项测试已在 GitHub `macos-latest` runner 通过（按环境跳过）；Finder 自动化授权、真实废纸篓、`scan.py` 的 macOS 扫描分支未人工验证；`probe.py` 的 Restart Manager、`environment.py` 的更新/待重启检测在 macOS 返回 `unknown` 或不适用
+    - macOS：[实机只读扫描与 WebKit 验证](references/macos-review.md)已完成。Finder 自动化授权和真实废纸篓待验。`probe.py` 的 Restart Manager、`environment.py` 的更新/待重启检测在 macOS 返回 `unknown` 或不适用
     - 非管理员权限下 WizTree 漏 WindowsApps 等受保护目录（`coverage.limited=true`）
     - 默认允许根为 `%USERPROFILE%` 与两个 `Program Files`，跨盘需 `--allow-root`
     - 0.4.0 起永久删除默认关闭（`server.build_parser()` 的 `--allow-rm` `default=False`），高危路径由 `safety.protected_reason()` 拒绝（`grep -n 'protected_reason' scripts/safety.py`）
@@ -94,7 +94,7 @@
 - **为什么做这个项目**：想要一个能被 Agent 直接调用、跨轮记住结论、并且把「估算/实测/未验证」分清楚的清理工具，而不是又一个 GUI。
 - **目标用户 / 前置知识**：中文技术社区 / X 上的同行；会自己装 Skill、会看代码，不需要解释基础概念。
 - **与同类方案的差异**：跨轮记忆——`registry.py diff` 让下一轮只处理增量；0.4.0 起再加上「性质 / 执行状态」双维度与复扫验证，避免把估算当实测。
-- **已知限制 / 明确不做的事**：采用 A 第 14 条列出的可验证项（Linux 不支持、macOS 仅 CI 验证且人工交互未验、非管理员权限盲区、跨盘需 `--allow-root`、永久删除默认关闭且高危路径 L3、不提供一键全自动清盘）。
+- **已知限制 / 明确不做的事**：采用 A 第 14 条列出的可验证项（Linux 不支持、macOS 已验证实机只读分析，Finder 交互待验、非管理员权限盲区、跨盘需 `--allow-root`、永久删除默认关闭且高危路径 L3、不提供一键全自动清盘）。
 - **演示素材路径**（截图 / GIF）：无。仓库内没有任何图片文件，首屏改用 Mermaid 流程图 + 终端实录。
 - **目标读者画像**：想给本地 Agent 加一个「能真的动手清理」能力的开发者。
 - **期望读者读完能做什么**：能独立跑完 scan → 审计四件套 → server 报告这条链路，并知道三灯各能做什么。

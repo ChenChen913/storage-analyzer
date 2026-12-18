@@ -1,5 +1,9 @@
 # 验证记录与复跑方法
 
+## macOS 实机 · 2026-12-18
+
+[实机评审与改进计划](macos-review.md)记录了 Apple Silicon 上的两轮只读扫描、WebKit 交互、部分读取、进程采集、临时文件恢复和性能对照。Python 3.9.6 与 3.13.16 每轮 239 项，221 项通过、18 项跳过，无失败或错误。[修复后的三平台检查](https://github.com/ChenChen913/storage-analyzer/actions/runs/50233354723)均通过。
+
 ## 第四版报告 · 2026-12-18
 
 [第四版的首次三平台验证](https://github.com/ChenChen913/storage-analyzer/actions/runs/50120845889)使用 Python 3.11，每个平台运行 228 项测试。Windows 跳过 4 项，macOS 和 Ubuntu 各跳过 18 项，三个任务均通过。
@@ -50,7 +54,7 @@ Windows 11、Python 3.13.3、Node.js 24。编译统一入口和脚本后执行 `
 - [test_trash_failure_and_cancel_reported](../tests/test_storage_analyzer.py) 模拟用户取消和系统报错，验证没有降级为永久删除。
 - Ubuntu 只验证通用逻辑及离线导入。原生整机扫描支持范围仍为 Windows 和 macOS。
 
-托管 runner 不覆盖用户桌面的 Finder 自动化权限弹窗。尚无独立 Mac 桌面手工验收记录。真实回收站及废纸篓操作不在本次验证范围内。
+托管 runner 不覆盖用户桌面的 Finder 自动化权限弹窗。真实回收站及废纸篓操作不在本次验证范围内。
 
 ## 本地复跑
 
