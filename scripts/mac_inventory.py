@@ -92,7 +92,9 @@ def _walk(root, device, stats, top, minimum):
             with os.scandir(folder) as entries:
                 for entry in entries:
                     try:
-                        meta = entry.stat(follow_symlinks=False)
+                        # Windows DirEntry.stat() reports st_dev=0, which would
+                        # make ordinary children look like nested mounts.
+                        meta = os.stat(entry.path, follow_symlinks=False)
                         if stat.S_ISLNK(meta.st_mode):
                             stats["links_skipped"] += 1
                             continue
