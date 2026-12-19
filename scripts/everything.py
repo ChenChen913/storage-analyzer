@@ -73,16 +73,26 @@ def inspect_export(source, drive):
         for rows, line in enumerate(handle, 1):
             if b"\xef\xbf\xbd" not in line and not line.rstrip().endswith((b",18446744073709551615", b",-1")):
                 continue
-            if len(fixes) >= LIMIT:
+            if len(fixes) + stats["unresolved_sizes"] >= LIMIT:
                 raise ValueError("Too many incomplete records")
             path, field = next(csv.reader([line.decode("utf-8-sig")], strict=True))
             size = int(field)
             if not 0 <= size < 2**63:
-                stats["sizes"] += 1
                 size = None
+            try:
+                actual, length = recover(path, size, drive, listings)
+            except (ValueError, OSError):
+                # Keep the original sentinel for the inventory reader. It records an
+                # incomplete subtree and never treats the missing length as zero.
+                if (size is None and BAD not in path and path.lower().startswith(drive.lower())
+                        and ntpath.normpath(path) == path and ":" not in path[len(drive):]):
+                    stats["unresolved_sizes"] += 1
+                    continue
+                raise
+            if size is None:
+                stats["sizes"] += 1
             if BAD in path:
                 stats["names"] += 1
-            actual, length = recover(path, size, drive, listings)
             fixes[rows] = ('"' + str(actual).replace('"', '""') + '",' + str(length) + '\r\n').encode("utf-8")
     if fixes:
         repaired = str(source) + ".fixed"

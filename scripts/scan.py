@@ -908,6 +908,12 @@ def scan_windows(opts):
                         if info.get("repaired"):
                             detail["repaired"] = info["repaired"]
                             counts = info["repaired"]
+                            if counts.get("unresolved_sizes"):
+                                missing = counts["unresolved_sizes"]
+                                detail.update(partial=True, unknown_size_files=missing)
+                                coverage["partial"] = True
+                                coverage["caveats"].append(
+                                    f"{drive[:2]} 另有 {missing} 个文件大小未知，仅统计已知字节")
                             msg = (f"{drive[:2]} 已用本机元数据核实 {counts.get('names', 0)} 条编码异常路径"
                                    f"和 {counts.get('sizes', 0)} 个未知文件大小")
                             coverage["caveats"].append(msg)
@@ -977,7 +983,8 @@ def scan_windows(opts):
         if opts.get("progress"):
             print(f"[{drive} {detail['source']}] {res['count']:,} 个文件，清单 {os.path.getsize(csv_path)/2**20:.1f} MiB",
                   file=sys.stderr, flush=True)
-        detail["files"] = res["count"]
+        detail["files"] = res["count"] - (detail.get("unknown_size_files", 0)
+                                          if opts.get("inventory_only") else 0)
         coverage["files_scanned"] += detail.get("exported_rows", res["count"])
         ident = inventory.csv_identity(csv_path)
         if ident:

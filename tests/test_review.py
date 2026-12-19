@@ -133,6 +133,19 @@ def reply(rc=0, output=""):
 
 
 class SourceTests(unittest.TestCase):
+    def test_inaccessible_size_does_not_discard_other_entries(self):
+        with tempfile.TemporaryDirectory() as td:
+            source = Path(td)/"inventory.csv"
+            source.write_text('"D:\\App\\a",10\n"D:\\WpSystem\\missing.msix",18446744073709551615\n',
+                              encoding="utf-8")
+            with patch.object(everything, "recover", side_effect=PermissionError):
+                rows, report = everything.inspect_export(source, "D:\\")
+            self.assertEqual((rows, report), (2, {"unresolved_sizes": 1}))
+            stats = {}
+            self.assertEqual(list(inventory.iter_measurements(source, stats)),
+                             [(r"D:\App\a", 10, "known"), (r"D:\WpSystem\missing.msix", None, "invalid_size")])
+            self.assertEqual(stats["unknown_size_files"], 1)
+
     def test_emoji_and_unknown_size_recovered_from_metadata(self):
         with tempfile.TemporaryDirectory() as td:
             folder = Path(td)

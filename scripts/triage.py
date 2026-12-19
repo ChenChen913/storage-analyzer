@@ -143,6 +143,14 @@ def summarize(data, sizes, evidence, installations, unknown=()):
     coverage = data["coverage"]
     inconsistent = any(coverage.get(k) for k in ("duplicates", "malformed", "unknown_size_files",
                                                   "size_conflicts", "suspect", "reused", "partial"))
+    details = coverage.get("drives_detail", [])
+    isolated = (coverage.get("unknown_size_files", 0) > 0 and
+                sum(r.get("unknown_size_files", 0) for r in details) == coverage["unknown_size_files"]
+                and not any(coverage.get(k) for k in ("duplicates", "malformed", "size_conflicts",
+                                                      "suspect", "reused", "limited", "errors")))
+    unaffected = {r["drive"][:2].lower() for r in details
+                  if isolated and r.get("drive") and r.get("source") == "everything"
+                  and r.get("status") == "ok" and not r.get("partial") and not r.get("unknown_size_files")}
     options = []
     ranks, volumes, breakdown = [], [], defaultdict(list)
     managed = defaultdict(list)
@@ -174,7 +182,8 @@ def summarize(data, sizes, evidence, installations, unknown=()):
         app, _ = inventory.owner(path)
         reg = installations.roots.get(path.lower())
         if path in evidence.files:
-            if (PROFILE_CACHE.fullmatch(path.lower()) and path not in evidence.unsafe and not inconsistent
+            if (PROFILE_CACHE.fullmatch(path.lower()) and path not in evidence.unsafe
+                    and (not inconsistent or parts[0] in unaffected)
                     and not safety.inventory_reason(path) and not any(x in ("", ".", "..") for x in parts)):
                 role = "cache"
             elif base in UPDATE or base.endswith("-updater") or base in ("extensions_crx_cache", "crx_cache"):

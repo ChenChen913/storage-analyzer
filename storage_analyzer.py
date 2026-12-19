@@ -251,7 +251,8 @@ def scan_groups(groups):
     return sizes
 
 
-def draft(scan, base, warnings, *, deep=False, evidence=False, local=False, review=False, log=None):
+def draft(scan, base, warnings, *, deep=False, evidence=False, local=False, review=False,
+          registry_names=False, log=None):
     for field in ("coverage", "file_inventory", "groups"):
         if field in scan and not isinstance(scan[field], dict):
             raise ValueError(f"{field} 应为对象，请检查扫描文件")
@@ -298,15 +299,16 @@ def draft(scan, base, warnings, *, deep=False, evidence=False, local=False, revi
                 observer.installations = triage.Installations()
             if isinstance(scan.get("version_evidence"), list):
                 observer.version_facts = usage.versions.indexed_facts(scan["version_evidence"])
-            if evidence and sys.platform == "win32":
+            if (evidence or (local and review and registry_names)) and sys.platform == "win32":
                 try:
                     import apps
                     records = apps.collect_registry_apps()
                     if review:
                         observer.installations = triage.Installations(records)
-                    observer.installed = {contracts.path_key(app["install_path"]): app.get("version")
-                                          for app in records
-                                          if app.get("install_path") and app.get("source") == "registry"}
+                    if evidence:
+                        observer.installed = {contracts.path_key(app["install_path"]): app.get("version")
+                                              for app in records
+                                              if app.get("install_path") and app.get("source") == "registry"}
                 except Exception:
                     warnings.append("安装信息读取失败，请在应用内核对版本")
         sizes, sources, inspection = read_inventory(entries, base, coverage, warnings, observer)
@@ -569,7 +571,7 @@ def run(args):
             raise ValueError("请选择本机原始报告，脱敏副本不能用作扫描来源")
         caps = scope.capabilities(scan, context)
         if args.local_evidence and not caps["evidence"]:
-            warnings.append("本轮范围或质量不足，未补充安装信息")
+            warnings.append("本轮覆盖受限，不补读产品文件或推断版本状态。安装登记仅用于匹配已读目录。")
         log("[分析] 核对文件、归属和重复路径")
         with ThreadPoolExecutor(max_workers=2) as pool:
             tasks = {}
@@ -580,6 +582,8 @@ def run(args):
                 log("[直读] 校验各卷目录，跳过重解析点")
             data, sources = draft(scan, base, warnings, deep=deep,
                                   evidence=args.local_evidence and caps["evidence"], local=live,
+                                  registry_names=args.local_evidence and scan["coverage"].get("fresh") is True
+                                  and not scan["coverage"].get("reused"),
                                   review=deep and live and sys.platform == "win32", log=log if args.progress else None)
             for volume in data.get("storage_review", {}).get("volumes", []):
                 if volume["mount"] in tasks:
