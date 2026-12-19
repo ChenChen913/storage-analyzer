@@ -493,8 +493,8 @@ def iter_rows(csv_path):
 # ---- 启发式模式（负面素材库见 references/lessons-learned-windows.md）----
 # 缓存目录关键字：更具体的放前面，避免 'cache' 抢匹配 'code cache' 等
 CACHE_KEYWORDS = (
-    "code cache", "service worker", "cachedextensionvsix", "component_crx",
-    "gecko_cache", "gpu cache", "grshader", "gpucache", "blob_storage",
+    "code cache", "cachedextensionvsix", "component_crx",
+    "gecko_cache", "gpu cache", "grshader", "gpucache",
     "cacheddata", "web_cache", "shader", "cache", "dawn", "graphite",
 )
 UPDATER_KEYWORDS = (
@@ -550,7 +550,8 @@ def combined_pass(csv_path, drive, min_dir_mb=10, big_mb=100,
             inst.append(_mkitem(p, sz))
         # 缓存 / 更新器目录（按命名模式）
         if sz >= cache_mb * 1024 * 1024:
-            for kw in CACHE_KEYWORDS:
+            protected = inventory.category_of(p)[0] in inventory.PROTECTED_ROLES
+            for kw in (() if protected else CACHE_KEYWORDS):
                 i = low.find(kw)
                 if i >= 0:
                     j = p.find("\\", i + len(kw))
@@ -653,6 +654,10 @@ def list_drives_windows():
     drives = []
     for letter in string.ascii_uppercase:
         root = f"{letter}:\\"
+        if os.name == "nt":
+            import ctypes
+            if ctypes.windll.kernel32.GetDriveTypeW(root) != 3:
+                continue
         if os.path.exists(root):
             try:
                 t, u, f = shutil.disk_usage(root)
@@ -1033,6 +1038,8 @@ def main():
     if sys.platform == "darwin":
         ap = argparse.ArgumentParser(description="Read-only macOS storage scanner (du)")
         ap.add_argument("--out", help="write scan JSON to file instead of stdout")
+        ap.add_argument("--deep", action="store_true")
+        ap.add_argument("--local-evidence", action="store_true")
         ap.add_argument("--roots", nargs="+", help="指定 Mac 目录或挂载卷，递归读取文件元数据")
         ap.add_argument("--inventory-out", help="另存完整的已读文件清单 CSV，需指定 --roots")
         ap.add_argument("--top", type=int, help="每个指定目录最多列出的直接子项数，默认 40")
@@ -1040,13 +1047,15 @@ def main():
         args = ap.parse_args()
         if args.roots:
             import mac_inventory
+            import usage
+            observer = usage.UsageAccumulator(args.local_evidence, local=True) if args.deep else None
             system = system_info_macos()
             try:
                 if args.out and args.inventory_out and os.path.realpath(args.out) == os.path.realpath(args.inventory_out):
                     ap.error("JSON 和 CSV 需要不同的输出路径")
                 groups, coverage, inspection = mac_inventory.collect(
                     args.roots, system, minimum=(args.min_mb or 0) * 2**20,
-                    top=40 if args.top is None else args.top, inventory_out=args.inventory_out)
+                    top=40 if args.top is None else args.top, inventory_out=args.inventory_out, observer=observer)
             except (OSError, ValueError) as exc:
                 ap.error(str(exc))
         else:
@@ -1082,6 +1091,11 @@ def main():
         if args.roots:
             data["_hierarchy"] = {}
             data["inspection"] = inspection
+            if observer:
+                try:
+                    data["diagnostics"] = observer.finish(scan_id, coverage)
+                except Exception:
+                    data["diagnostics"] = None
             data["file_inventory"] = {"rows": coverage["files_scanned"], "csv": [],
                                       "note": "已逐文件汇总。报告无需重新读取导出的 CSV。"}
             if args.inventory_out:
@@ -1160,6 +1174,10 @@ def main():
         "_hierarchy": hierarchy,
         "scan_seconds": round(time.time() - started, 1),
     }
+    coverage["measured_us"] = time.time_ns() // 1000
+    coverage["scope"] = "windows_selected" if args.drives else "windows_all"
+    coverage["top"] = args.top
+    coverage["filters"] = [args.min_dir_mb, args.big_mb, args.cache_mb, args.updater_mb, args.ver_mb]
     blob = json.dumps(data, ensure_ascii=False, indent=2)
     if args.out:
         with open(args.out, "w", encoding="utf-8") as f:

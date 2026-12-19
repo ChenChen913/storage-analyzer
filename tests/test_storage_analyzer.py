@@ -31,7 +31,6 @@ sys.path.insert(0, SCRIPTS)
 import orphan  # noqa: E402
 import registry  # noqa: E402
 import report_util  # noqa: E402
-import rules  # noqa: E402
 import safety  # noqa: E402
 import scan  # noqa: E402
 import server  # noqa: E402

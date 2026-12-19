@@ -1,0 +1,71 @@
+{
+  "scan_id": "deep-sample",
+  "scan_finished_at": "2026-01-02 09:00:03",
+  "system": {
+    "os": "Windows · 合成样例",
+    "volumes": [
+      {
+        "name": "C:",
+        "mount": "C:",
+        "filesystem": "NTFS",
+        "total_bytes": 214748364800,
+        "free_bytes": 19327352832
+      },
+      {
+        "name": "D:",
+        "mount": "D:",
+        "filesystem": "NTFS",
+        "total_bytes": 214748364800,
+        "free_bytes": 48318382080
+      }
+    ]
+  },
+  "coverage": {
+    "drives": [
+      "C:\\"
+    ],
+    "method": "sample",
+    "scope": "windows_selected",
+    "complete": true,
+    "measured_us": 1767344403000000,
+    "files_scanned": 12,
+    "drives_detail": [
+      {
+        "drive": "C:\\",
+        "source": "sample",
+        "status": "ok"
+      }
+    ]
+  },
+  "file_inventory": {
+    "csv": [
+      {
+        "path": "deep.csv",
+        "drive": "C:\\",
+        "rows": 12
+      }
+    ]
+  },
+  "version_evidence": [
+    {
+      "install_root": "C:\\Users\\Demo\\.vscode",
+      "profile": "",
+      "component": "sample.editor",
+      "version": "2.6.9",
+      "kind": "extension",
+      "profiles": [
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        true
+      ]
+    }
+  ]
+}

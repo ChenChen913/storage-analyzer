@@ -348,7 +348,7 @@ class ReportModelTests(unittest.TestCase):
                 json.dump(sample_analysis(), f, ensure_ascii=False)
             r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "report_model.py"),
                                 src, "--out", out],
-                               capture_output=True, text=True, encoding="utf-8")
+                               capture_output=True, text=True, encoding="utf-8", env=dict(os.environ, PYTHONIOENCODING="utf-8"))
             self.assertEqual(r.returncode, 0, r.stderr)
             with open(out, encoding="utf-8") as f:
                 data = json.load(f)

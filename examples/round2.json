@@ -21,7 +21,15 @@
     ],
     "method": "sample",
     "complete": true,
-    "files_scanned": 4
+    "files_scanned": 4,
+    "measured_us": 1767344403000000,
+    "drives_detail": [
+      {
+        "drive": "X:\\",
+        "source": "sample",
+        "status": "ok"
+      }
+    ]
   },
   "file_inventory": {
     "csv": [

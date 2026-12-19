@@ -25,7 +25,7 @@ Profile 路径：`%LOCALAPPDATA%\\Microsoft\\Edge\\User Data\\Default\\`（Edge�
 
 | 子目录/文件 | 类型 | 可删？ | 说明 |
 |------------|------|--------|------|
-| `Service Worker\` | 纯缓存 | ✅ | PWA 离线缓存，删后自动重建 |
+| `Service Worker\` | 站点持久数据与离线缓存 | 保留 | 仅在应用内核实，禁止整树处置 |
 | `Cache\` | 纯缓存 | ✅ | 网页图片/资源缓存 |
 | `Code Cache\` | 纯缓存 | ✅ | 已编译 JS 字节码缓存 |
 | `GPUCache\` | 纯缓存 | ✅ | GPU 着色器缓存 |
@@ -44,7 +44,7 @@ Profile 路径：`%LOCALAPPDATA%\\Microsoft\\Edge\\User Data\\Default\\`（Edge�
 
 ### 只删纯缓存目录
 
-`Cache/`、`Code Cache/`、`GPUCache/`、`Service Worker/`、`DawnCache/`、`Shared Dictionary/`、`component_crx_cache/`、`extensions_crx_cache/`（注意不是 `Extensions/` 本身）、`GrShaderCache/`。
+`Cache/`、`Code Cache/`、`GPUCache/`、`DawnCache/`、`Shared Dictionary/`、`component_crx_cache/`、`extensions_crx_cache/`（注意不是 `Extensions/` 本身）、`GrShaderCache/`。
 
 ### 清理操作流程
 
@@ -56,7 +56,7 @@ Profile 路径：`%LOCALAPPDATA%\\Microsoft\\Edge\\User Data\\Default\\`（Edge�
 
 ### 登录态逐文件快照核对（必做）
 
-删除前后对 `Cookies`、`Login Data`、`Web Data`、`History`、`Preferences`、`Bookmarks`、`Extensions` 逐项比字节数（文件被锁时用 `os.stat().st_size`）。Chrome 运行时 `Cookies` 被独占锁（读会 `PermissionError`），此时只能删 `Code Cache` 与 `User Data\{component_crx_cache,extensions_crx_cache}`；`Cache` / `Service Worker` 需先关浏览器。为绝对避免用户重新登录，可主动跳过 `Service Worker`（它是唯一可能携带站点级会话数据的目录）。
+保留 Cookies、Login Data、Web Data、History、Preferences、Bookmarks、Extensions 和数据库侧文件。关闭浏览器也不能证明 Service Worker、CacheStorage 或 blob_storage 可再生。
 
 ### Chrome 运行时会锁住缓存文件
 
@@ -84,7 +84,7 @@ Chrome、微信等运行时会将部分文件锁定（`mmap`、`db` 文件）。
 |--------|------|--------|------|
 | `log\` | 纯日志 | ✅ | mm_YYYYMMDD.xlog 运行日志 |
 | `radium\web\profiles\*\Cache\` | 纯缓存 | ✅ | 内嵌浏览器缓存 |
-| `radium\web\profiles\*\Service Worker\` | 纯缓存 | ✅ | PWA 缓存 |
+| `radium\web\profiles\*\Service Worker\` | 站点持久数据与离线缓存 | 保留 | 仅在应用内核实，禁止整树处置 |
 | `radium\web\profiles\*\Code Cache\` | 纯缓存 | ✅ | JS 编译缓存 |
 | `radium\users\*\applet\` | 用户数据 | ❌ | 小程序数据，含登录态和状态 |
 | `radium\users\*\xworker\` | 用户数据 | ❌ | 小程序 worker 数据 |

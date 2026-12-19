@@ -27,7 +27,7 @@ import time
 
 
 def sep_of(d):
-    return "\\" if "\\" in d else ("/" if "/" in d else os.sep)
+    return "/" if d.startswith("/") else "\\" if "\\" in d else ("/" if "/" in d else os.sep)
 
 
 def split_parts(d):
@@ -39,7 +39,7 @@ def parent_of(d):
 
     百万级清单里这是最热的函数，用 rfind 走快路径（不再 split_parts）：
     纯字符串操作，单次约 0.3µs，比原来的分段解析快一个数量级。"""
-    i = d.rfind("\\")
+    i = -1 if d.startswith("/") else d.rfind("\\")
     j = d.rfind("/")
     if j > i:
         i = j
@@ -114,8 +114,17 @@ def iter_rows(csv_path):
 
 
 def iter_rows_counted(csv_path, stats):
+    for path, size, status in iter_measurements(csv_path, stats):
+        if status != "malformed":
+            yield path, size if size is not None else 0
+
+
+def iter_measurements(csv_path, stats=None):
     """同时统计无效记录。Windows 导出的清单可带 BOM，空白行不算错误。"""
+    if stats is None:
+        stats = {}
     stats.setdefault("malformed", 0)
+    stats.setdefault("unknown_size_files", 0)
     with open(csv_path, "r", encoding="utf-8-sig", errors="replace", newline="") as f:
         reader = csv.reader(f, strict=True)
         while True:
@@ -127,13 +136,20 @@ def iter_rows_counted(csv_path, stats):
                     raise ValueError("missing size")
                 # Some legacy producers did not quote paths containing commas.
                 path = fields[0] if len(fields) == 2 else ",".join(fields[:-1])
+                if not path or "\x00" in path or "\ufffd" in path:
+                    raise ValueError("invalid path")
                 size = int(fields[-1])
             except StopIteration:
                 return
             except (ValueError, csv.Error):
                 stats["malformed"] += 1
+                yield None, None, "malformed"
                 continue
-            yield path, size if 0 <= size < 2 ** 63 else 0  # 未知大小占位
+            if 0 <= size < 2 ** 63:
+                yield path, size, "known"
+            else:
+                stats["unknown_size_files"] += 1
+                yield path, None, "invalid_size"
 
 
 def resolve_csvs(arg_csv):
@@ -363,16 +379,20 @@ APP_MARKERS = [
 # Only recognize ambiguous product names directly under a known data/install
 # root. A project called "code" or a video folder called "douyin" is not evidence.
 _APP_ROOT = re.compile(
-    r"\\(?:appdata\\(?:local(?:\\programs)?|roaming|locallow)|program files(?: \(x86\))?"
-    r"|library\\(?:application support|caches)|\.config|\.cache|\.local\\share)"
-    r"\\([^\\]+)(?:\\|$)")
+    r"^(?:[a-z]:)?\\(?:(?:users|home)\\[^\\]+\\)?"
+    r"(?:(?:appdata\\(?:local(?:\\programs)?|roaming|locallow)|program files(?: \(x86\))?"
+    r"|applications|apps|library\\(?:application support|caches|logs|containers)|\.config|\.cache|\.local\\share)\\)"
+    r"([^\\]+)(?:\\|$)")
+_HOME_ROOT = re.compile(r"^(?:[a-z]:)?\\(?:users|home)\\[^\\]+\\(\.[^\\]+)(?:\\|$)")
 _APP_NAMES = {
+    "visual studio code": "VSCode", "visual studio code - insiders": "VSCode",
     "code": "VSCode", "code - insiders": "VSCode", "google-chrome": "Chrome",
     "microsoft-edge": "Edge", "microsoft edge": "Edge", "com.google.chrome": "Chrome",
     "doubao": "豆包", "douyin": "抖音", "bilibili": "哔哩哔哩",
     "obsidian": "Obsidian", "workbuddy": "WorkBuddy", "ollama": "Ollama",
     "orca": "Orca", "orca-updater": "Orca", "qoder": "Qoder", "qoder cn": "Qoder",
     "qoder ide": "Qoder", "nvidia": "NVIDIA", "nvidia corporation": "NVIDIA",
+    "claude": "Claude", "codex": "Codex", "com.anthropic.claudefordesktop": "Claude",
     "wsl": "WSL", "dingtalk": "钉钉", "zotero": "Zotero",
 }
 
@@ -381,19 +401,20 @@ INSTALL_MARKERS = ("\\program files\\", "\\program files (x86)\\",
 
 # 分类规则：按顺序匹配，先命中先算。证据 = 命中的标记。
 CATEGORY_RULES = [
-    ("cache", ["\\code cache\\", "\\gpucache\\", "\\shadercache\\", "\\grshadercache\\",
-               "\\dawncache\\", "\\service worker\\", "\\cacheddata\\", "\\blob_storage\\",
-               "\\cache\\", "\\caches\\", "\\crashdumps\\", "\\shadercache\\",
-               "\\webview2cache\\", "\\jcef_cache\\", "\\imagecache\\"]),
-    ("logs", ["\\logs\\", "\\log\\", "\\crash reports\\"]),
-    ("update_residue", ["\\update\\", "\\updates\\", "\\autoupdate\\", "\\auto-updater\\",
-                        "\\squirrel\\", "\\installer\\", "\\setup\\", "\\patch\\",
-                        "\\upgrade_files\\"]),
-    ("downloads", ["\\downloads\\", "\\download\\"]),
     ("database", ["\\indexeddb\\", "\\local storage\\", "\\session storage\\",
-                  "\\leveldb\\"]),
-    ("user_data", ["\\user data\\", "\\users\\", "\\documents\\", "\\media\\",
-                   "\\attachments\\", "\\msg\\", "\\profile\\"]),
+                  "\\leveldb\\", "\\database\\", "\\databases\\"]),
+    ("user_data", ["\\local extension settings\\", "\\sync extension settings\\", "\\attachments\\",
+                   "\\extension state\\", "\\documents\\", "\\media\\", "\\msg\\"]),
+    ("mixed", ["\\service worker\\", "\\blob_storage\\", "\\cachestorage\\"]),
+    ("runtime", ["\\extensions\\", "\\node_modules\\", "\\.venv\\", "\\venv\\"]),
+    ("update_residue", ["\\update\\", "\\updates\\", "\\autoupdate\\", "\\auto-updater\\",
+                        "\\squirrel\\", "\\installer\\", "\\setup\\", "\\patch\\", "\\upgrade_files\\"]),
+    ("logs", ["\\logs\\", "\\log\\"]),
+    ("crash_dump", ["\\crashdumps\\", "\\crash reports\\", "\\crashpad\\"]),
+    ("cache", ["\\code cache\\", "\\gpucache\\", "\\shadercache\\", "\\grshadercache\\",
+               "\\dawncache\\", "\\cacheddata\\", "\\cache\\", "\\caches\\",
+               "\\webview2cache\\", "\\jcef_cache\\", "\\imagecache\\"]),
+    ("downloads", ["\\downloads\\", "\\download\\"]),
 ]
 
 DB_EXTS = {".db", ".sqlite", ".sqlite3", ".sdf", ".edb"}
@@ -414,37 +435,103 @@ def _with_sep(low):
     return low if low.endswith(("\\", "/")) else low + "\\"
 
 
-def app_of(path):
-    """路径 -> (应用名, 证据, 可信度)。识别不出返回 (None, "", "unknown")。"""
+def owner(path):
+    if path.startswith("/") and "\\" in path:
+        # A backslash is a valid filename character on POSIX, never a directory separator.
+        return None, 0
     low = path.lower().replace("/", "\\")
-    root = _APP_ROOT.search(low)
-    if root and root[1] in _APP_NAMES:
-        return _APP_NAMES[root[1]], "应用目录 " + root[0].strip("\\"), "high"
-    match_low = _with_sep(low)
+    home = _HOME_ROOT.match(low)
+    root = _APP_ROOT.match(low)
+    if home and home[1] in (".claude", ".codex", ".ollama"):
+        return home[1][1:].title(), home.end(1)
+    if root:
+        product = root[1].removesuffix(".app")
+        if product in _APP_NAMES:
+            return _APP_NAMES[product], root.end(1)
+    if not (root or home):
+        return None, 0
+    start = (root or home).start(1) - 1
+    tail = _with_sep(low[start:])
+    if tail.startswith("\\.cache\\"):
+        start += len("\\.cache")
+        tail = _with_sep(low[start:])
     for name, markers in APP_MARKERS:
-        m, i = _match_marker(match_low, markers)
-        if m:
-            evidence = "路径包含标记 %s（位置 %d）" % (m.strip("\\/"), i)
-            conf = "high" if any(v in low[:i] for v in
-                                 ("appdata", "program files", "users", "home")) else "medium"
-            return name, evidence, conf
+        for marker in markers:
+            if tail.startswith(marker):
+                return name, start + len(marker) - 1
+    return None, 0
+
+
+def app_of(path):
+    name, end = owner(path)
+    if name:
+        return name, "应用目录 " + base_of(path[:end]), "high"
     return None, "", "unknown"
 
 
-def category_of(path):
-    """路径 -> (类别, 证据, 可信度)。"""
-    low = path.lower().replace("/", "\\")
+PROTECTED_ROLES = frozenset({
+    "mixed", "database", "user_data", "rollback_backup", "session", "archive", "runtime", "model",
+})
+
+
+_PRIVATE = {"cookies", "login data", "preferences", "secure preferences", "bookmarks",
+            "history", "web data", "local state", "auth.json", "credentials.json", ".env"}
+
+
+def file_category(name, fallback):
+    if fallback[0] in ("session", "archive", "rollback_backup"):
+        return fallback
+    if name in _PRIVATE or name.removesuffix("-journal") in _PRIVATE:
+        return "user_data", "账号或设置", "high"
+    if name.endswith((".db", ".sqlite", ".sqlite3", ".sdf", ".edb", "-wal", "-shm", "-journal")):
+        return "database", "数据库或侧文件", "high"
+    if fallback[0] in ("other", "cache", "install", "downloads"):
+        if fallback[0] == "downloads" and name.endswith((".exe", ".msix", ".appx")):
+            return "update_residue", "独立下载包", "medium"
+        if name.endswith((".msi", ".pkg", ".dmg", ".crdownload", ".part")):
+            return "update_residue", "安装或下载载荷", "medium"
+        if name.endswith((".log", ".dmp")):
+            return ("logs" if name.endswith(".log") else "crash_dump"), "日志或转储", "medium"
+    return fallback
+
+
+def directory_category(path, app, end):
+    low = _with_sep(path.lower().replace("/", "\\"))
+    if app in ("Codex", "Claude", "Ollama", "WorkBuddy", "Playwright"):
+        import ai_profiles
+        role = ai_profiles.match(app, low[end:].strip("\\").split("\\"))
+        if role:
+            return role, "工具目录结构", "medium"
+    if re.search(r"\\appdata\\local\\temp\\scoped_dir[0-9_.-]+\\crx_install\\", low):
+        return "extension_staging", "临时扩展安装结构，来源待核实", "medium"
     for cat, markers in CATEGORY_RULES:
-        m, i = _match_marker(_with_sep(low), markers)
-        if m:
-            return cat, "路径包含 %s" % m.strip("\\/"), "medium"
-    ext = ext_of(path)
-    if ext in DB_EXTS:
-        return "database", "扩展名 %s" % ext, "unknown"
+        marker, i = _match_marker(low, markers)
+        if marker:
+            return cat, "路径包含 " + marker.strip("\\/"), "medium"
+    if any(m in low for m in INSTALL_MARKERS):
+        return "install", "位于安装目录", "high"
     return "other", "无匹配规则", "unknown"
 
 
-def app_profile(rows, min_bytes=0, limit=40):
+def category_of(path):
+    return file_category(base_of(path).lower(), directory_category(path, *owner(path)))
+
+
+def classify_row(path, cache):
+    directory = parent_of(path)
+    info = cache.get(directory)
+    if info is None:
+        app, end = owner(directory)
+        info = cache[directory] = (app, directory[:end], directory_category(directory, app, end))
+    app, root, coarse = info
+    name = path[len(directory)+1:].lower()
+    category = file_category(name, coarse)
+    if app in ("Claude", "Codex") and name == "history.jsonl":
+        category = "session", "历史记录", "high"
+    return directory, app, root, category
+
+
+def app_profile(rows, min_bytes=0, limit=40, *, inspector=None, observer=None):
     """按应用组织空间：安装 / 缓存 / 日志 / 下载 / 用户数据 / 数据库 / 更新残留 / 其他。
 
     每个桶都带证据与可信度；识别不出应用的文件统一进 unknown_app，不硬塞给某个应用。
@@ -453,32 +540,23 @@ def app_profile(rows, min_bytes=0, limit=40):
     所以按目录缓存（百万级清单从 ~10µs/行降到 ~2µs/行）。
     """
     apps = {}
-    app_cache, cat_cache = {}, {}
+    cache = {}
     for p, sz in rows:
-        d = parent_of(p)
-        hit = app_cache.get(d)
-        if hit is None:
-            hit = app_cache[d] = app_of(d)
-        name, ev, conf = hit
+        d, name, root, category = classify_row(p, cache)
+        if inspector is not None:
+            inspector.add(p, sz, category)
+        if observer is not None:
+            observer.add(p, sz, d, name, root, category)
         key = name or "unknown_app"
         ent = apps.get(key)
         if ent is None:
             ent = apps[key] = {"app": key, "identified": bool(name),
-                               "evidence": ev, "confidence": conf,
+                               "evidence": "应用目录 " + base_of(root) if root else "",
+                               "confidence": "high" if name else "unknown",
                                "bytes": 0, "files": 0, "categories": {}}
         ent["bytes"] += sz
         ent["files"] += 1
-        chit = cat_cache.get(d)
-        if chit is None:
-            chit = cat_cache[d] = category_of(d)
-        cat, cev, cconf = chit
-        if cat == "other":
-            ext = ext_of(p)
-            if ext in DB_EXTS:
-                cat, cev, cconf = "database", "扩展名 %s" % ext, "unknown"
-        low = p.lower()
-        if any(m in low for m in INSTALL_MARKERS):
-            cat, cev, cconf = "install", "位于安装目录", "high"
+        cat, cev, cconf = category
         c = ent["categories"].get(cat)
         if c is None:
             c = ent["categories"][cat] = {"bytes": 0, "files": 0,

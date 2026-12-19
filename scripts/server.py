@@ -160,6 +160,10 @@ def audit(entry):
     """
     entry = dict(entry)
     entry["ts"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    if entry.get("path") and entry.get("status") in ("deleted", "trashed"):
+        entry.update(event_id=os.urandom(16).hex(), event_us=time.time_ns() // 1000)
+        if DATA.get("scan_id") and DATA.get("observation_ref"):
+            entry.update(scan_id=DATA["scan_id"], scope_key=DATA["observation_ref"])
     entry.setdefault("session", SESSION_ID)
     entry.setdefault("report_fp", REPORT_FP)
     try:
@@ -181,6 +185,8 @@ def build_allowlists(data):
     一律按报告里的原始路径入表：若某条是链接，只放行链接本身，不放行其目标。
     """
     rm_allow, trash_allow, open_allow = set(), set(), set()
+    if data.get("redacted"):
+        return rm_allow, trash_allow, open_allow
     for it in data.get("green", []) or []:
         for p in (it.get("trash_paths") or []):
             rp = raw_norm(p)
@@ -208,13 +214,6 @@ def build_allowlists(data):
 def load(src, scan_path="", env_path="", probe_path="", inspection_path=""):
     global REPORT_FP
     data = build_report.read_json(src)
-    try:
-        import history
-        stats = history.annotate(data)
-        print(f"增量标注: 新发现 {stats['new']} | 删后复发 {stats['resurrected']} "
-              f"| 活跃度 {stats['activity']} | 档案命中 {stats['known']}")
-    except Exception as e:
-        print(f"增量标注跳过: {e}", file=sys.stderr)
     data = build_report.prepare_data(data, scan_path, env_path, probe_path, inspection_path)
     with open(TEMPLATE, encoding="utf-8") as f:
         tpl = f.read()

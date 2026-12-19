@@ -340,12 +340,14 @@ def build_plan(csvs, scan=None, force=None):
     }
 
 
-def commit(mode, scan=None, csvs=None):
+def commit(mode, scan=None, csvs=None, *, scope_key=None):
     """记录本轮审计已完成；full 才会刷新 last_full_audit_at。"""
     st = load_state()
     scan = scan or {}
     signals = collect_signals(csvs or [], scan) if csvs else None
     now = _now()
+    if scope_key:
+        st["scope_key"] = scope_key
     st["last_run_at"] = now
     st["last_mode"] = mode
     if mode == "full":
@@ -367,14 +369,14 @@ def main():
 
     p = sub.add_parser("plan", help="根据本轮信号决定审计强度")
     p.add_argument("--csv", nargs="*", default=None)
-    p.add_argument("--scan", default="", help="scan.py 的 JSON")
+    p.add_argument("--scan", required=True, help="本机 record 生成的 analysis.json")
     p.add_argument("--force", choices=sorted(MODES), default=None)
     p.add_argument("--out", default="")
 
     c = sub.add_parser("commit", help="记录本轮审计已完成")
     c.add_argument("--mode", choices=sorted(MODES), required=True)
     c.add_argument("--csv", nargs="*", default=None)
-    c.add_argument("--scan", default="")
+    c.add_argument("--scan", required=True, help="本机 record 生成的 analysis.json")
 
     args = ap.parse_args()
 
@@ -384,8 +386,19 @@ def main():
                 return json.load(f)
         return {}
 
+    import observations
+    import sqlite3
+    csvs = inventory.resolve_csvs(args.csv)
+    try:
+        key, _, _ = observations.archive_scope(args.scan, csvs)
+        reg, audit_state = _load_registry(), load_state()
+        if (reg.get("scope_key") not in (None, key) or (reg.get("dirs") and not reg.get("scope_key"))
+                or audit_state.get("scope_key") not in (None, key)
+                or (audit_state.get("history") and not audit_state.get("scope_key"))):
+            ap.error("档案来源或范围不符，请使用独立的状态目录")
+    except (ValueError, OSError, KeyError, TypeError, sqlite3.Error) as exc:
+        ap.error(str(exc))
     if args.cmd == "plan":
-        csvs = inventory.resolve_csvs(args.csv)
         plan = build_plan(csvs, _load(args.scan), args.force)
         blob = json.dumps(plan, ensure_ascii=False, indent=1)
         if args.out:
@@ -399,8 +412,7 @@ def main():
             print("  依据：%s" % r, file=sys.stderr)
         return 0
 
-    csvs = inventory.resolve_csvs(args.csv) if args.csv else []
-    st = commit(args.mode, _load(args.scan), csvs)
+    st = commit(args.mode, _load(args.scan), csvs, scope_key=key)
     print("已记录审计：mode=%s last_full_audit_at=%s"
           % (st["last_mode"], st["last_full_audit_at"] or "（尚未完整审计）"))
     return 0

@@ -4,10 +4,10 @@
 解决的问题：跨轮失忆。每轮分析都是「从头再看」，导致同目录同类文件反复成为「新发现」。
 
 用法：
-  python registry.py baseline [--csv <CSV> ...] [--min-mb 20]
+  python registry.py baseline --scan analysis.json [--csv <CSV> ...] [--min-mb 20]
       从 CSV 建立/更新档案基线，采集目录大小与活跃度（两层 mtime）。
       --csv 可传多个文件（如 C、D 两盘）；缺省自动发现 %TEMP%\\scan_*.csv。
-  python registry.py diff [--csv <CSV> ...] [--min-mb 20]
+  python registry.py diff --scan analysis.json [--csv <CSV> ...] [--min-mb 20]
       输出增量审计报告：新目录 / 增大目录 / 复活目录 / 未定性目录，
       并写 state/last_diff.json 供报告标注「新发现 / 删后复发」。
   python registry.py mark <path> <green|yellow|red|keep> "<note>"
@@ -16,7 +16,7 @@
       档案统计：已定性/未定性数量、覆盖体积。
 
 档案位置：<skill>\\state\\registry.json（可用 STORAGE_ANALYZER_STATE 环境变量覆盖目录）
-CSV 格式："路径",大小（Everything 导出，无表头）；溢出值 >= 2^63 置 0。
+CSV 格式："路径",大小（Everything 导出，无表头）；异常长度不得写入历史。
 """
 import os
 import sys
@@ -24,6 +24,8 @@ import time
 import argparse
 
 import inventory
+import observations
+import sqlite3
 import statefile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -159,8 +161,16 @@ def cmd_baseline(args):
     print(f"读取 {n_csv} 个 CSV: " + ", ".join(os.path.basename(p) for p in paths if os.path.exists(p)))
     tree = build_tree(direct)
     reg = load_reg()
-    now = time.strftime("%Y-%m-%d %H:%M:%S")
-    now_ts = time.time()
+    if reg.get("scope_key") not in (None, args.scope_key):
+        raise ValueError("来源或范围已变，请使用独立的本机状态目录")
+    if reg["dirs"] and not reg.get("scope_key"):
+        raise ValueError("旧样本缺少来源，请保留旧档案并选择独立的状态目录")
+    reg["scope_key"] = args.scope_key
+    if reg.get("measured_us", 0) >= args.measured_us:
+        raise ValueError("档案已记录本轮或更新的扫描，未覆盖旧样本")
+    reg["measured_us"] = args.measured_us
+    now_ts = args.measured_us / 1e6
+    now = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now_ts))
     seen = set()
     n_new = n_gone = 0
     thresh = args.min_mb * 2**20
@@ -211,9 +221,14 @@ def cmd_diff(args):
         sys.exit(1)
     tree = build_tree(direct)
     reg = load_reg()
+    if reg.get("scope_key") != args.scope_key:
+        print("本范围尚无可比基线，原有标记仅供参考")
+        return
     thresh = args.min_mb * 2**20
-    now = time.time()
-    now_str = time.strftime("%Y-%m-%d %H:%M:%S")
+    if reg.get("measured_us", 0) >= args.measured_us:
+        raise ValueError("增量分析需要晚于档案基线的新扫描")
+    now = args.measured_us / 1e6
+    now_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now))
     # 用上一轮 diff 的时间做检查点，而不是靠「档案里有没有」。
     # 这样即使本轮先跑过 baseline（新目录已建档），diff 仍能把它标成新发现。
     last_check = reg.get("last_diff_check")
@@ -258,6 +273,7 @@ def cmd_diff(args):
 
     # 供报告标注用：只存路径，不存体积，文件很小。
     payload = {
+        "scope_key": args.scope_key, "scan_id": args.scan_id,
         "generated_at": now_str,
         "csv": [p for p in paths if os.path.exists(p)],
         "new": [d for d, _ in new_items],
@@ -307,12 +323,14 @@ def main():
     p.add_argument("--csv", nargs="+", default=None,
                    help="一个或多个 Everything CSV；缺省自动发现 %%TEMP%%\\scan_*.csv")
     p.add_argument("--min-mb", type=int, default=20)
+    p.add_argument("--scan", required=True, help="本机 record 生成的 analysis.json")
     p.set_defaults(func=cmd_baseline)
 
     p = sub.add_parser("diff")
     p.add_argument("--csv", nargs="+", default=None,
                    help="一个或多个 Everything CSV；缺省自动发现 %%TEMP%%\\scan_*.csv")
     p.add_argument("--min-mb", type=int, default=20)
+    p.add_argument("--scan", required=True, help="本机 record 生成的 analysis.json")
     p.set_defaults(func=cmd_diff)
 
     p = sub.add_parser("mark")
@@ -325,7 +343,13 @@ def main():
     p.set_defaults(func=cmd_stats)
 
     args = ap.parse_args()
-    args.func(args)
+    try:
+        if args.cmd in ("baseline", "diff"):
+            args.csv = resolve_csvs(args.csv)
+            args.scope_key, args.scan_id, args.measured_us = observations.archive_scope(args.scan, args.csv)
+        args.func(args)
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
+        ap.error(str(exc))
 
 
 if __name__ == "__main__":

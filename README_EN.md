@@ -20,7 +20,21 @@ python storage_analyzer.py analyze --scan examples/round1.json --out-dir state/d
 python storage_analyzer.py analyze --scan examples/round2.json --previous state/demo1/report.html --registry examples/registry.json --out-dir state/demo2
 ```
 
-Open `state/demo2/report.html`. Code Cache grew by 712 MiB, GPUCache grew again, and Archive retains a previous keep decision. Search for `Cache` to narrow the subtotal without changing the overall ledger. The sample dates are historical, so an age warning is expected. Use fresh output directories for subsequent runs.
+Open `state/demo2/report.html` and search for `Cache`. These historical exports have no local origin records. The report shows current usage and explains why changes and previous decisions are unavailable. [The pairing test](tests/test_workflow.py) checks the 712 MiB increase using a temporary identity store. Use new output directories for subsequent runs.
+
+### Deep analysis and local history
+
+```sh
+python storage_analyzer.py analyze --scan examples/deep.json --detail deep --focus-volume C --target-free-gib 40 --plan-migration --destination D
+python storage_analyzer.py analyze --drives C --detail deep --target-free-gib 40 --focus-volume C --plan-migration --destination D
+```
+
+The first command uses synthetic data only. It shows a 22 GiB gap, an 8 GiB application breakdown and a 24 GiB model store. The second command is for Windows with an enumerated D volume. Omit `--destination` to inspect available volumes. Unknown storage pools, peak costs, write access or product support require review. Planning never moves files or changes the cleanup ledger.
+
+- `--detail standard` is the default. Deep mode groups the file stream by application, profile and purpose. It separates sessions, rollback copies and persistent databases from cache findings. `--local-evidence` is opt-in for fresh local deep scans only. It checks selected metadata within a budget. No chat, code or backup contents are read.
+- History defaults to `off`. Choose `--history-mode record` on each fresh local scan to keep observations. Use `read` for a comparison without saving. Explicit `--previous` or `--registry` implies read mode. Original reports need matching local mappings. Shared copies and summary scans cannot serve as baselines.
+- `python storage_analyzer.py history` shows database size. `history --clear` clears observations and their mappings for the active state directory. Existing reports, registry decisions and audit logs remain. See [the data contract](references/report-data-contract.md) and [validation notes](references/next-validation.md).
+
 
 ### Interactive report V4
 
@@ -67,7 +81,7 @@ It is built for agents, not as another GUI analyzer. The whole workflow lives in
 
 The author's direct motivation: a cleanup tool that an agent can drive directly and that remembers its conclusions across rounds.
 
-**The main difference from similar tools is cross-round memory.** Round 1 writes every directory of 20 MB or more into `state/registry.json`; round 2 starts from the incremental list produced by `registry.py diff` instead of re-reading everything. Without that layer, the same path shows up as a "new finding" every round and gets analyzed again.
+**Optional full Windows audit.** Once local recording is enabled and the source is verified, round 1 writes every directory of 20 MB or more into `state/registry.json`; round 2 starts from the incremental list produced by `registry.py diff` instead of re-reading everything. Without that layer, the same path shows up as a "new finding" every round and gets analyzed again.
 
 0.4.0 adds a second layer: trust. Every number carries its own time, source, scope and confidence; "should this be cleaned" and "can it be cleaned right now" are two separate dimensions; and a verified re-scan separates path reductions from changes in volume free space.
 
@@ -93,7 +107,7 @@ For a file inventory and growth comparison, keep the first report and repeat the
 
 ```sh
 run_dir=$(mktemp -d)
-python3 storage_analyzer.py analyze --roots ~/Downloads --inventory-out "$run_dir/files.csv" --out-dir "$run_dir/first"
+python3 storage_analyzer.py analyze --roots ~/Downloads --history-mode record --inventory-out "$run_dir/files.csv" --out-dir "$run_dir/first"
 python3 storage_analyzer.py analyze --roots ~/Downloads --previous "$run_dir/first/report.html" --out-dir "$run_dir/second"
 ```
 
@@ -113,23 +127,25 @@ The Mac scanner selects locations and applies size and count thresholds. Candida
 
 ### Windows full-drive analysis
 
+Use a new output directory. This optional Windows workflow assumes permission to record state, all fixed drives scanned successfully and matching local origin records. Pass all original CSVs. Run `registry.py baseline` and `audit.py commit` with the same `--scan` and `--csv` inputs only after review. For a single drive or partial results, skip the full-drive archive.
+
 ```sh
 # 0. Environment check (read-only, tens of seconds)
 python scripts/environment.py --drives C,D --out "%TEMP%\storage_env.json"
 
 # 1. Scan all fixed drives; writes one JSON plus one CSV per drive
-python scripts/scan.py --out "%TEMP%\storage_scan.json"
+python storage_analyzer.py analyze --live --detail deep --history-mode record --with-json --out-dir "%TEMP%\sa-round"
 
 # 2. Pick the audit depth, then run the incremental audit (pass every CSV)
-python scripts/audit.py plan --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv" --scan "%TEMP%\storage_scan.json"
+python scripts/audit.py plan --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv" --scan "%TEMP%\sa-round\analysis.json"
 python scripts/rules.py  --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv" --out "%TEMP%\rules_hits.json"
 python scripts/orphan.py --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv" --min-mb 50 --out "%TEMP%\orphans.json"
 python scripts/apps.py   build --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv"
-python scripts/registry.py diff --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv"
+python scripts/registry.py diff --scan "%TEMP%\sa-round\analysis.json" --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv"
 
 # 3. Probe candidates, review the temporary analysis JSON and build one offline report
 python scripts/probe.py --paths "<candidate>" --env "%TEMP%\storage_env.json" --out "%TEMP%\probe.json"
-python scripts/build_report.py "%TEMP%\storage_analysis.json" report.html --scan "%TEMP%\storage_scan.json" --env "%TEMP%\storage_env.json" --probe "%TEMP%\probe.json"
+python scripts/build_report.py "%TEMP%\sa-round\analysis.json" report.html --env "%TEMP%\storage_env.json" --probe "%TEMP%\probe.json"
 ```
 
 Use `--with-json` in a temporary directory to draft the analysis, then review the proposed classifications and pass the reviewed file as `storage_analysis.json`. The schema is in the header comment of `scripts/build_report.py` and in [references/report-data-contract.md](references/report-data-contract.md).

@@ -7,7 +7,6 @@ Windows 专有用例（junction、文件占用）在非 Windows 上自动跳过�
 import json
 import os
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile

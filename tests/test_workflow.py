@@ -23,6 +23,27 @@ class WorkflowTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
+        env = patch.dict(os.environ, STORAGE_ANALYZER_STATE=str(self.tmp / "state"),
+                         STORAGE_ANALYZER_ORIGINS=str(self.tmp / "local"))
+        env.start()
+        self.addCleanup(env.stop)
+
+    def recorded(self, data):
+        data["observation_ref"] = "ref-" + data["scan_id"]
+        cli.observations.commit(data, {"X:": "temporary-volume"})
+        path = self.tmp / (data["scan_id"] + ".json")
+        path.write_text(json.dumps(data), encoding="utf8")
+        return path
+
+    def bound_registry(self, current):
+        data = cli.read_object(current)
+        with cli.observations.connection() as db:
+            proof = cli.observations.resolve(db, data)
+        reg = cli.read_object(EXAMPLES / "registry.json")
+        reg["scope_key"] = cli.observations.scope_key(data, proof)
+        path = self.tmp / "registry.json"
+        path.write_text(json.dumps(reg), encoding="utf8")
+        return path
 
     def invoke(self, name, *args, ok=True):
         out = self.tmp / name
@@ -48,9 +69,23 @@ class WorkflowTests(unittest.TestCase):
         return cli.read_analysis(out / "report.html")
 
     def test_two_rounds_and_rebuild(self):
-        self.invoke("a", "analyze", "--scan", EXAMPLES / "round1.json")
+        first = self.invoke("a", "analyze", "--scan", EXAMPLES / "round1.json")
         args = ["analyze", "--scan", EXAMPLES / "round2.json",
                 "--previous", self.tmp / "a/report.html", "--registry", EXAMPLES / "registry.json"]
+        bare = self.invoke("legacy", *args)
+        self.assertFalse(bare["comparison"]["comparable"])
+        self.assertEqual(bare["comparison"]["rows"], [])
+        self.assertEqual(bare["ledger"]["buckets"]["user_keep"]["value"], 0)
+        prev = self.recorded(first)
+        self.invoke("recorded", "report", "--analysis", prev)
+        bare.pop("comparison")
+        current = self.recorded(bare)
+        args = ["report", "--analysis", current, "--previous", self.tmp / "recorded/report.html",
+                "--registry", EXAMPLES / "registry.json"]
+        unbound = self.invoke("unbound", *args)
+        self.assertEqual(unbound["ledger"]["buckets"]["user_keep"]["value"], 0)
+        self.assertIn("档案来源", unbound["comparison"]["note"])
+        args[-1] = self.bound_registry(current)
         data = self.invoke("b", *args)
         rows = data["comparison"]["rows"]
         self.assertEqual([r["delta_bytes"] // 2**20 for r in rows], [712, 212, 128, 0])
@@ -65,6 +100,24 @@ class WorkflowTests(unittest.TestCase):
                        self.invoke("report", "report", "--analysis", self.tmp / "b/report.html")):
             self.assertEqual(data["ledger"], second["ledger"])
         self.assertIn("已存在", self.invoke("b", *args, ok=False))
+
+    def test_kind_change_with_keep_cli(self):
+        path = r"X:\Demo\Archive"
+        for day, kind in enumerate(("file", "directory"), 1):
+            data = dict(system={}, scan_id=str(day), scan_finished_at=f"2026-01-0{day} 00:00:00",
+                        coverage=dict(drives=["X:\\"], method="walk", complete=True,
+                                      measured_us=day, drives_detail=[dict(drive="X:\\", source="walk", denied=0)]),
+                        yellow=[dict(name="entry", path=path, size_bytes=day, kind=kind)])
+            self.recorded(data)
+        result = self.invoke("change", "report", "--analysis", self.tmp / "2.json",
+                             "--previous", self.tmp / "1.json", "--registry", self.bound_registry(self.tmp / "2.json"))
+        self.assertTrue(result["comparison"]["comparable"])
+        row, = result["comparison"]["rows"]
+        self.assertIsNone(row["delta_bytes"])
+        self.assertEqual((row["decision"], row["reason"]), ("keep", "kind_changed"))
+        self.assertEqual(result["yellow"][0]["exec_status"], "user_keep")
+        clean = self.invoke("plain", "report", "--analysis", self.tmp / "2.json", "--previous", self.tmp / "1.json")
+        self.assertIsNone(clean["comparison"]["rows"][0]["delta_bytes"])
 
     def test_optional_sidecars_and_unrelated_html(self):
         data = self.invoke("editable", "report", "--analysis", EXAMPLES / "reviewed.json",
@@ -96,13 +149,34 @@ class WorkflowTests(unittest.TestCase):
         d["coverage"] = dict(other["coverage"], drives=["Z:\\"])
         d["scan_finished_at"] = "2025-12-01 00:00:00"
         self.assertFalse(cli.history_comparison(other, d, {})["comparable"])
-        d["coverage"] = other["coverage"]
+        d["coverage"] = dict(other["coverage"], measured_us=1)
+        proof = dict(host="host", volumes={"X:": "fixed"})
+        proofs = {r["scan_id"]: proof for r in (d, other)}
         d["yellow"].append({"path": "X:\\missing", "size_bytes": 123})
-        comparison = cli.history_comparison(other, d, {})
+        comparison = cli.history_comparison(other, d, {}, proofs)
         self.assertTrue(comparison["comparable"])
         self.assertNotIn("missing", str(comparison["rows"]))
         d["coverage"] = dict(d["coverage"], drives_detail=[{"denied": 2, "source": "walk"}])
-        self.assertFalse(cli.history_comparison(other, d, {})["comparable"])
+        self.assertFalse(cli.history_comparison(other, d, {}, proofs)["comparable"])
+
+    def test_detail_and_planning_have_no_authority(self):
+        base = ["analyze", "--scan", EXAMPLES / "round2.json"]
+        a = self.invoke("normal", *base)
+        b = self.invoke("detail", *base, "--detail", "deep", "--plan-migration",
+                        "--focus-volume", "X", "--target-free-gib", "4.5")
+        self.assertEqual(a["ledger"], b["ledger"])
+        self.assertEqual(b["diagnostics"]["target"]["target_free_bytes"], int(4.5*2**30))
+        self.assertFalse(b["diagnostics"]["migration"]["plans"])
+        self.assertEqual(self.invoke("again", "report", "--analysis", self.tmp / "detail/report.html")
+                         ["diagnostics"], b["diagnostics"])
+        for options in (["--history-mode","record"], ["--detail","deep","--local-evidence"],
+                        ["--destination","X"], ["--history-mode","off","--previous","anything"],
+                        ["--target-free-gib","-1"],["--plan-migration","--destination","D"]):
+            self.invoke("invalid", *base, *options, ok=False)
+        shared = self.tmp / "shared.json"
+        shared.write_text('{"redacted":true,"system":{}}')
+        self.assertIn("原始报告",self.invoke("invalid", *base, "--previous", shared, ok=False))
+        self.assertFalse((self.tmp / "invalid").exists())
 
     def test_validation_messages(self):
         broken = self.tmp / "bad.json"

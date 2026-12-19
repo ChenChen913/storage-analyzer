@@ -115,7 +115,7 @@
 ### 6.3 ⚠️ 铁律：清理后必须复扫验证，且清理要"成套"
 
 - **漏项实锤**：第一轮只清了浏览器 `Cache`，漏了同级的 `Service Worker`（单站点缓存就可达数百 MB）和 `Code Cache`——第二轮才发现。同理清了 npm 主缓存却漏了包内带哈希后缀的升级残副本。
-- **对策**：清理浏览器/包管理器时按**缓存家族清单**成套处理：浏览器 = Cache + Code Cache + GPUCache + Service Worker + Shared Dictionary + DawnCache（六件套）；npm 全局 = npm-cache + 包内 .tmp 副本 + node_modules 残留。清完必须**重新导出 CSV 复扫**，用 before/after 对比确认每一项真的没了。
+- **对策**：清理浏览器/包管理器时按**缓存家族清单**成套处理：浏览器逐项复核 Code Cache 和 GPUCache，保留 Service Worker 与数据库；npm 全局 = npm-cache + 包内 .tmp 副本 + node_modules 残留。清完必须**重新导出 CSV 复扫**，用 before/after 对比确认每一项真的没了。
 
 ### 6.4 ⚠️ 目录名/内容想当然 = 误判高发区
 
@@ -141,7 +141,7 @@
 ### 6.7 登录态保护的标准动作（用户最在意）
 
 - 删浏览器缓存前后必须**逐文件快照核对**（存在性 + 大小）：`Network\Cookies`、`Login Data`、`Web Data`、`Bookmarks`（Chrome/Edge 各一份，Cookies 在 `profile\Network\` 子目录，Login Data 在 profile 根）。
-- 清 Service Worker/Code Cache 需先 taskkill chrome/msedge/msedgewebview2（SW 被进程锁定，不杀删不掉），删完向用户明确说明"浏览器已关闭，重开后登录状态保持"。
+- Service Worker 可能保存站点数据，保持原样。Code Cache 独立核实，不能承诺登录状态不受影响。
 - 用户原话标准："一定要确保我在登录网页时不会重新输密码"——任何绿灯项若无法 100% 确定与登录态无关，降级为黄灯。
 
 ### 6.8 用户偏好（当天确认）

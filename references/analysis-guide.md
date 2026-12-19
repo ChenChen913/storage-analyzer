@@ -19,7 +19,7 @@
 1. **建全量目录树**：用 Everything CSV 在内存中构建完整目录树并**无阈值逐层展开**（≥15MB 节点全部打印），禁止只依赖 scan.py 的聚合 TopN——它曾连续三轮漏掉用户目录下多个 AI 工具点目录（合计数 GB）。对每个陌生目录下钻验尸到能解释每个字节。
 2. **总账核对**：Everything 总量 vs `shutil.disk_usage` 实占 vs 目录树加总，三方必须对平；差额要能解释（硬链接/NTFS 压缩/MFT），解释不了就是漏项。
 3. **目录定性先看内容**：禁止凭目录名推断用途（实锤：某以产品名命名的目录其实是另一品牌的数据、`recordings` 是用户录音不是模型、某应用的缓存藏在子目录而非同名 `Cache`）。`recordings/photos/docs` 默认视为用户数据进黄灯。
-4. **清理成套**：浏览器缓存六件套 = Cache + Code Cache + GPUCache + Service Worker + Shared Dictionary + DawnCache，漏一个就是下一轮的“新发现”。
+4. **先保护持久数据。** Cookies、登录信息、数据库及侧文件、IndexedDB、Local Storage 和 Session Storage 保留。Service Worker、CacheStorage 与 blob_storage 可能影响离线访问，禁止整树清理。单独核实 Code Cache 与 GPUCache。
 5. **清理后必须重新导出 CSV 复扫**，逐项确认真的没了。
 6. **登录态逐文件快照核对**：删前后对比 `Network\Cookies` / `Login Data` / `Web Data` / `Bookmarks` 的存在与大小。
 
@@ -77,12 +77,12 @@
 
 **典型案例（Edge Default profile）：**
 
-- ✅ 可删：`Service Worker\`（可达数 GB）、`Cache\`、`Code Cache\`、`GPUCache\`、`Shared Dictionary\`
+- 待复核目录包括 `Cache\`、`Code Cache\`、`GPUCache\`、`Shared Dictionary\`
 - ❌ 不可删：`Extensions\`、`History`、`Cookies`、`Preferences`、`Local Storage\`、`Bookmarks`、`Login Data`
 
 **典型案例（微信 xwechat）：**
 
-- ✅ 可删：`log\`（运行日志）、`radium\web\profiles\*\Cache\`、`radium\web\profiles\*\Service Worker\`
+- 待核实运行日志与 `radium\web\profiles\*\Cache\`，保留 Service Worker
 - ❌ 不可删：`radium\users\*\applet\`（小程序登录态）、`xplugin\`（核心插件）
 
 ## 清理后复扫与前后对比

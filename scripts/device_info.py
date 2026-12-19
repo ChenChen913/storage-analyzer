@@ -9,6 +9,8 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
+import time
 
 
 PLACEHOLDERS = {
@@ -229,5 +231,83 @@ def enrich(system):
     # Keep legacy names and sizes for the classic template. The V4 renderer
     # reconciles additional metadata by mount point, including the macOS root.
     if volumes:
+        for v in volumes:
+            v.setdefault("captured_us", time.time_ns() // 1000)
         system["volumes"] = volumes
     return system
+
+
+def native_volumes(drives):
+    """Only for a fresh local scan. Native identifiers stay outside report data."""
+    import scope
+    out = {}
+    for drive in drives:
+        mount = scope.volume_key(drive)
+        uid = None
+        if sys.platform == "win32":
+            import ctypes
+            buf = ctypes.create_unicode_buffer(256)
+            if ctypes.windll.kernel32.GetVolumeNameForVolumeMountPointW(mount + "\\", buf, len(buf)):
+                uid = buf.value
+        elif sys.platform == "darwin":
+            import plistlib
+            try:
+                blob = subprocess.check_output(["/usr/sbin/diskutil", "info", "-plist", mount],
+                                               timeout=3, stderr=subprocess.DEVNULL)
+                uid = plistlib.loads(blob).get("VolumeUUID")
+            except (OSError, subprocess.SubprocessError, ValueError):
+                pass
+        if not uid:
+            return {}
+        out[mount] = uid
+    return out
+
+
+def planning_metadata(volumes, captured_us):
+    """Report-local aliases only. Unknown storage pools cannot qualify as independent."""
+    import scope
+    refs = {}
+    partitions = set()
+    if sys.platform == "win32":
+        # A drive letter alone cannot distinguish virtual disks and independent partitions.
+        output = run("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                     "Get-Partition | Where-Object { $_.DriveLetter -and !$_.IsOffline } | "
+                     "ForEach-Object { $disk = Get-Disk -Number $_.DiskNumber; "
+                     "if ($disk.BusType -in @('NVMe','SATA','ATA','SAS') -and !$disk.IsOffline) "
+                     "{ Write-Output ($_.DriveLetter.ToString() + ':') } }")
+        partitions = {line.strip().upper() for line in output.splitlines() if re.fullmatch("[a-zA-Z]:", line.strip())}
+    for v in volumes:
+        if not v.get("mount"):
+            continue
+        mount = scope.volume_key(v["mount"])
+        raw = native_volumes([mount]).get(mount)
+        v.setdefault("captured_us", captured_us)
+        v.update(online=v.get("free_bytes") is not None,
+                 connection_kind="unknown", pool_ref=None, writable_evidence=None)
+        if raw:
+            v["volume_ref"] = refs.setdefault(raw, "vol%d" % (len(refs) + 1))
+        if sys.platform == "win32":
+            import ctypes
+            v["connection_kind"] = {"移动磁盘": "removable", "本地磁盘": "fixed"}.get(v.get("kind"), "unknown")
+            flags = ctypes.c_ulong()
+            if ctypes.windll.kernel32.GetVolumeInformationW(mount + "\\", None, 0, None, None,
+                                                           ctypes.byref(flags), None, 0):
+                if flags.value & 0x80000:
+                    v["writable_evidence"] = False
+            if raw and mount in partitions:
+                v["pool_ref"] = "partition-" + refs[raw]
+                v["pool_relation"] = "independent_partition"
+        elif sys.platform == "darwin":
+            import plistlib
+            try:
+                blob = subprocess.check_output(["/usr/sbin/diskutil", "info", "-plist", mount],
+                                               timeout=3, stderr=subprocess.DEVNULL)
+                meta = plistlib.loads(blob)
+                pool = meta.get("APFSContainerReference")
+                if pool:
+                    v["pool_ref"] = refs.setdefault(pool, "pool%d" % (len(refs)+1))
+                v["writable_evidence"] = meta.get("WritableVolume")
+                if meta.get("Internal"):
+                    v["connection_kind"] = "fixed"
+            except (OSError, subprocess.SubprocessError, ValueError):
+                continue

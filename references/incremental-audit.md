@@ -1,5 +1,7 @@
 # 增量审计指南（v3 + 0.4.0 自适应强度）
 
+仅在用户允许本机历史记录、需要全盘审计且覆盖完整时使用下列步骤。第一步选择 `python storage_analyzer.py analyze --live --detail deep --history-mode record --with-json --out-dir "%TEMP%\sa-round"` 生成本轮原始分析，使用新目录，避免重复扫描。下列 `--scan` 指向该目录中的 `analysis.json`。先做 `audit plan` 与 `registry diff`，再完成复核、报告、基线和审计提交。旧档案无来源时保留原件，使用独立状态目录建立基线。
+
 > 本文件是 SKILL.md Step 1.5 的展开说明。仅 Windows 适用：四个工具依赖全盘清单 CSV（Everything / WizTree / walk 三种数据源格式一致）与 Windows 注册表/目录布局，macOS 指定目录清单不适用此 Windows 流程，直接跳过进入 Step 2。
 
 扫描完成后、人工分析开始前，依次跑增量工具。它们解决的是六轮实战暴露的结构性问题：跨轮失忆、成套清理失败、卸载残留无人认领、没审过的应用被 TopN 挤掉。0.4.0 起先由 `audit.py` 决定这一轮该花多少力气。
@@ -15,7 +17,7 @@
 ## 自适应审计档位（0.4.0）
 
 ```bash
-python scripts/audit.py plan --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv" --scan "%TEMP%\storage_scan.json" --out "%TEMP%\audit_plan.json"
+python scripts/audit.py plan --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv" --scan "%TEMP%\sa-round\analysis.json" --out "%TEMP%\audit_plan.json"
 ```
 
 | 档位 | 什么时候 | 查什么 | 跳过什么 |
@@ -49,9 +51,9 @@ python scripts/apps.py list --unreviewed --min-mb 20
 # 看完一个应用后：python scripts/apps.py mark <key> --note "结论"
 
 # 4) 档案 diff（第二轮起）：与历史基线对比，只看增量和未定性项
-python scripts/registry.py diff --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv"
+python scripts/registry.py diff --scan "%TEMP%\sa-round\analysis.json" --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv"
 # 输出：新目录 / 增大≥50MB / 删后复活(活水缓存) / 未定性 / 超30天无活动的未定性目录
-# 同时写 state/last_diff.json，报告用它标注「新发现 / 删后复发」
+# 同时写 state/last_diff.json，仅用于本机审查，不自动补入报告
 
 # 5) 深度分析（0.4.0，可选但推荐）：单次遍历出类型画像 / 大文件 / 应用画像 / 用户数据 / 缓存
 python scripts/inspector.py all --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv" --out "%TEMP%\inspect.json"
@@ -60,7 +62,7 @@ python scripts/inspector.py all --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv" --
 
 ## 首轮与后续轮次的顺序
 
-- **首轮**：先跑 `registry.py baseline` 建档（采集全量目录大小 + 两层 mtime 活跃度），再跑 rules、orphan、apps build。
+- **首轮** 标明缺少基线，先复核 rules、orphan 和 apps build 的结果。
 - **后续轮次**：直接跑 `registry.py diff`，从增量清单开始。
 - **分析顺序**：未审查应用清单 > diff 增量清单 > orphans（弃用嫌疑最大）> rules 命中组 > 全量 TopN 兜底。优先看“谁没被审过”，而不是“谁大看谁”。
 
@@ -68,11 +70,11 @@ python scripts/inspector.py all --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv" --
 
 - 每个定性的目录立刻 `python scripts/registry.py mark <路径> <green|yellow|red|keep> "<一句话理由>"` 写回档案。
 - 每个看完的应用立刻 `python scripts/apps.py mark <key> --note "<一句话结论>"`。
-- **分析结束后**：再跑一次 `registry.py baseline` 固化本轮状态（含复活检测）。
+- **分析结束后**：运行 `registry.py baseline` 固化本轮状态（含复活检测）。
 
 ## 多盘与常见误用
 
-- `--csv` 支持传多个文件，缺省会自动发现 `%TEMP%\scan_*.csv`。**不要只传 C 盘 CSV 就跑 baseline**，否则 D 盘目录会被误标成“已删除”。`rules.py` 与 `orphan.py` 的 `--csv` 都接受多个值，多盘必须全传。
+- `--csv` 支持传多个文件，缺省会自动发现 `%TEMP%\scan_*.csv`。**不要只传 C 盘 CSV 就跑 baseline**，D 盘在本轮属于未观测。`rules.py` 与 `orphan.py` 的 `--csv` 都接受多个值，多盘必须全传。
 - PowerShell 的 `>` 写出的 JSON 带 UTF-8 BOM，`json.load` 会直接报错。用 `--out` 让脚本自己写无 BOM 文件。
 - 没有跑 `diff` 就开始分析，视为流程违规。
 - 手工按文件名模式挑清理项属于流程违规——必须先用 `rules.py` 拿成组结果，agent 只做复核定性。实战教训：手工按文件名模式挑了少数压缩包，同目录同类文件整批漏网，下一轮成了“新发现”。

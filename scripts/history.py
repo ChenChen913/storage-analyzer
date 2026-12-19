@@ -3,24 +3,19 @@
 
 把 registry.py diff 写出的 state/last_diff.json 和 state/registry.json 应用到
 分析 JSON：给每项标注「新发现 / 删后复发」，并补上最后活动时间。
-build_report.py 与 server.py 共用，保证静态报告和网页报告看到同一套增量信息。
+仅在显式传入本机同范围档案时调用。服务和独立生成器默认不读取本地历史。
 
 用法（由调用方 import）：
   import history
-  stats = history.annotate(data)
+  stats = history.annotate(data, reg_path=reg, diff_path=diff)
 """
 import os
 import json
+import contracts
 import time
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-STATE_DIR = os.environ.get("STORAGE_ANALYZER_STATE") or os.path.join(HERE, "..", "state")
-REG_FILE = os.path.join(STATE_DIR, "registry.json")
-DIFF_FILE = os.path.join(STATE_DIR, "last_diff.json")
-
-
 def _norm(p):
-    return os.path.normpath(str(p)).rstrip("\\/").lower()
+    return contracts.path_key(str(p))
 
 
 def _load(path):
@@ -33,14 +28,25 @@ def _load(path):
 def _ancestor(path, keys):
     """path 本身或它的祖先目录是否在 keys 里（keys 已按长度降序）"""
     for k in keys:
-        if path == k or path.startswith(k + "\\") or path.startswith(k + "/"):
+        if k and path[:len(k)] == k:
             return k
     return None
 
 
 def annotate(data, reg_path=None, diff_path=None):
-    reg = _load(reg_path or REG_FILE)
-    diff = _load(diff_path or DIFF_FILE)
+    import observations
+    if data.get("redacted") or not (reg_path or diff_path):
+        return None
+    with observations.connection() as db:
+        proof = observations.resolve(db, data)
+    if not proof:
+        return None
+    key = observations.scope_key(data, proof)
+    reg = _load(reg_path)
+    diff = _load(diff_path)
+    if ((reg_path and reg.get("scope_key") != key)
+            or (diff_path and (diff.get("scope_key") != key or diff.get("scan_id") != data["scan_id"]))):
+        return None
     dirs = {_norm(k): v for k, v in (reg.get("dirs") or {}).items()}
     dir_keys = sorted(dirs, key=len, reverse=True)
     new_keys = sorted({_norm(x) for x in diff.get("new", [])}, key=len, reverse=True)

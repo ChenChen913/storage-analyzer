@@ -705,6 +705,19 @@ header>.wrap{gap:0}
 .ellipsis{max-width:100%}
 @media(min-width:991px) and (max-width:1150px){nav{gap:16px;margin-left:18px}nav a{font-size:13px}.actions{gap:7px}}
 @media(max-width:530px){.record .ellipsis{min-width:0}}
+header>.wrap,main.wrap{container-type:inline-size}
+@container(max-width:920px){nav{display:none}}
+@container(max-width:690px){.hero,.records{grid-template-columns:minmax(0,1fr)}.tabletop{flex-wrap:wrap}}
+#diagnostic{overflow-wrap:anywhere;margin-bottom:var(--g)}
+#diagnostic .shortcuts{display:flex;flex-wrap:wrap;gap:8px 22px;margin-top:12px}
+#diagnostic .facts-grid{margin:0 0 12px;grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr))}
+#diagnostic .facts-grid>div{border-color:var(--teal);min-width:0}
+#diagnostic b{font-size:18px}
+#diagnostic .note+.note{margin-top:5px}
+.part{background:var(--faint);border:1px solid var(--line);border-radius:10px;padding:12px;margin:8px 0}
+.part summary{color:var(--accent);font-weight:600;cursor:pointer}
+.part dl>div>*{min-width:0}
+#appQuery{width:min(280px,100%);background:var(--faint);padding:7px 12px;border:1px solid var(--line);border-radius:10px;margin-top:10px}
 </style>
 </head>
 <body>
@@ -728,7 +741,7 @@ header>.wrap{gap:0}
         <div class="menu" id="exportMenu" hidden>
           <div class="menuCaption">导出报告</div>
           <button class="action" id="html"><span class="optionIcon"><i data-icon="page"></i></span><span class="optionText"><b>完整网页</b><small>HTML · 当前设备的完整报告</small></span></button>
-          <button class="action" id="share"><span class="optionIcon"><i data-icon="lock"></i></span><span class="optionText"><b>导出脱敏副本</b><small>HTML · 隐藏路径、设备和备注</small></span></button>
+          <button class="action" id="share"><span class="optionIcon"><i data-icon="lock"></i></span><span class="optionText"><b>导出脱敏副本</b><small>HTML · 隐藏身份和路径，仍含精确数量与字节数</small></span></button>
           <button class="action" id="csv"><span class="optionIcon"><i data-icon="table"></i></span><span class="optionText"><b>目录清单</b><small id="csvInfo">CSV · 当前筛选结果</small></span></button>
           <button class="action" id="print"><span class="optionIcon"><i data-icon="print"></i></span><span class="optionText"><b>打印或另存为 PDF</b><small>保留当前视图和列表页</small></span></button>
         </div>
@@ -781,6 +794,7 @@ header>.wrap{gap:0}
       </article>
     </div>
   </section>
+  <section id="diagnostic" class="card facts" hidden aria-label="容量与观察范围"></section>
   <section id="rescan" class="card facts" aria-label="清理后复扫" hidden>
     <div class="pair"><h2>清理后复扫</h2><button class="link" data-panel="ledger">空间账本<i data-icon="right"></i></button></div>
     <div class="facts-grid" id="rescanFacts"></div>
@@ -871,7 +885,7 @@ const dim=(n,d=2)=>Number(n.toFixed(d)).toLocaleString('en-US',{maximumFractionD
 const fmt=n=>{
   if(!known(n)) return '—';
   const i=Math.max(0,Math.min(5,Math.floor(Math.log(Math.abs(n)||1)/Math.log(1024))));
-  return dim(n/1024**i,i>=3?2:1)+' '+['B','KB','MB','GB','TB','PB'][i];
+  return dim(n/1024**i,i>=3?2:1)+' '+['B','KiB','MiB','GiB','TiB','PiB'][i];
 };
 const signed=n=>known(n)?(n>0?'+':'')+fmt(n):'—';
 let volumes=[],whole=[],activeVolume=-1,scopeLedger,unassigned=false;
@@ -1113,7 +1127,7 @@ function applyVolume(index,initial=false){
   $('growth').disabled=!historyRows.length;
   $('growth').title=historyRows.length?'按两轮差值排列':'缺少可比的历史数据';
   renderChart(historyRows.length&&(initial||mode==='growth')?'growth':'size');
-  renderList();renderInsights();
+  appQuery="";chosen.clear();renderOverview();renderList();renderInsights();
   $('tips').hidden=index!==-1||!$('tips').innerHTML;
   if(!initial)updateNav();
 }
@@ -1123,7 +1137,7 @@ const states={likely_available:'可尝试',in_use:'使用中',permission_blocked
 const coverageLabels={complete:'扫描完整',partial:'部分覆盖',limited:'覆盖受限',suspect:'结果可疑',reused:'复用清单',unknown:'覆盖未知'};
 const colors=['#578ef0','#10b89b','#efa645','#9475e8','#309ec2','#cf7688'];
 let data,items,historyRows,mode,filtered,sortKey,descending,page,toastTimer;
-const perPage=10;
+const perPage=5;
 function folder(item){
   if(item.item?.kind==='file')return `<svg aria-hidden="true" viewBox="0 0 38 38" style="color:${item.color}">
     <path fill="currentColor" d="M8 3h14l9 9v20q0 3-3 3H10q-3 0-3-3V6q0-3 3-3Z"/>
@@ -1585,10 +1599,25 @@ function chooseZone(value){
   const target=window.innerWidth<=755?$('directories'):$('zones');
   target.scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
 }
+function privateGroup(path){
+  const value=String(path||'').replaceAll('\\','/');
+  if(/\/(?:\.?ollama)\/models(?:\/|$)/i.test(value))return '模型数据';
+  if(/\/(?:\.?(?:codex|claude)\/(?:projects|sessions|archived_sessions|history\.jsonl)|workbuddy\/workspace\/sessions)(?:\/|$)/i.test(value))return '会话资料';
+  return '';
+}
 function render(report){
   if(!report?.system || !report?.ledger?.candidate_total || !report.ledger.coverage ||
      !Object.keys(tierLabels).some(t=>Array.isArray(report[t]))) throw Error('请导入第四版 HTML 或 analysis.json');
   if(report.schema_version!=null&&report.schema_version!==1)throw Error('报告版本不受支持，请使用 v1 格式');
+  if(report.redacted)report=sharedReport(report);
+  const diag=report.diagnostics;
+  if(diag&&(diag.version!==1||!report.scan_id||diag.scan_id!==report.scan_id||
+      !Array.isArray(diag.scopes)||diag.scopes.some(s=>!s?.id||typeof s.mount!=='string')||
+      !Array.isArray(diag.apps)||diag.apps.some(a=>typeof a?.app_id!=='string'||!Array.isArray(a.parts)||a.parts.some(p=>!p?.id))||
+      [diag.ai,diag.versions,diag.growth?.rows,diag.growth?.post_event_observations,diag.migration?.plans]
+        .some(v=>v!=null&&(!Array.isArray(v)||v.some(r=>!r||typeof r!=='object'))))){
+    report={...report,diagnostics:null,notices:['诊断版本或结构异常，仅展示基础报告',...list(report.notices)]};
+  }
   const compare=report.comparison;
   const past=new Map(list(compare?.rows).filter(r=>r?.path).map(r=>[r.path,r]));
   const rows=Object.keys(tierLabels).flatMap(t=>list(report[t]).map(item=>({t,item})));
@@ -1598,13 +1627,28 @@ function render(report){
       row.item={...row.item,path:'',name:row.item.name||'未记录路径',ledger_status:'pending'};
     }
   }
+  const protectedDirs=new Map();
+  for(const a of list(report.diagnostics?.apps)){
+    for(const p of a.parts){
+      if(p.route!=='protect')continue;
+      for(const r of list(p.directories)){
+        if(r?.path&&known(r.bytes))protectedDirs.set(r.path,p.role);
+      }
+    }
+  }
   const values=rows.map(({t,item},id)=>{
-    const h=past.get(item.path), name=String(item.name||item.path);
+    const h=past.get(item.path), group=privateGroup(item.path);
+    const protection=protectedDirs.get(item.path);
+    const name=group?group+' '+(id+1):String(item.name||item.path)+(protection?' · 含'+lookup(labels,protection,'保留项'):'');
+    const displayPath=group?'查看原始明细':item.path;
     const kind=/archive|归档/i.test(name)?0:/code|代码/i.test(name)?1:/logs?|日志/i.test(name)?2:/gpu|显卡/i.test(name)?3:4;
-    return {t,id,item,h,name,kind,bytes:item.size_bytes,delta:compare?.comparable?h?.delta_bytes:null,
+    return {t,id,item,h,name,displayPath,protection,kind,bytes:item.size_bytes,delta:compare?.comparable?h?.delta_bytes:null,
       state:lookup(states,item.exec_status,null)?item.exec_status:'unknown',
       color:colors[(id*5)%colors.length]};
   });
+  if($('drawer').open)$('drawer').close();
+  $('drawerTitle').textContent='';$('panel').innerHTML='';$('insights').onclick=null;
+  $('analysis').textContent=JSON.stringify(report).replaceAll('<','\\u003c');
   data=report;whole=values;
   volumes=readVolumes(data.system,whole);
   for(const r of whole)r.vol=matchVolume(r.item.path);
@@ -1640,7 +1684,9 @@ function render(report){
   };
   $('tips').innerHTML=tips('分析摘要',sm.overview)+tips('建议处理顺序',sm.priority)+tips('长期优化建议',sm.long_term);
   $('tips').hidden=!$('tips').innerHTML;
-  applyVolume(-1,true);
+  const focus=diagData()?.focus_volume;
+  const index=focus?volumes.findIndex(v=>v.key===mountKey(focus)):-1;
+  applyVolume(index,true);
 }
 const byNumber=(key,desc)=>(a,b)=>known(a[key])&&known(b[key])?(a[key]-b[key])*(desc?-1:1):Number(known(b[key]))-Number(known(a[key]));
 let chartPage=0,ranking=[],selectedInsight='',insightPage=0;
@@ -1661,9 +1707,9 @@ function renderChart(which,p=0){
   $('chartRows').innerHTML=top.map((r,i)=>{
     const width=Math.abs(r[key])/max*100;
     const value=grow?signed(r.delta):fmt(r.bytes);
-    return `<button class="bar-row" data-entry="${r.id}" title="${esc(r.name+' · '+r.item.path+' · '+value)}">
+    return `<button class="bar-row" data-entry="${r.id}" title="${esc(r.name+' · '+r.displayPath+' · '+value)}">
       <span class="name">${esc(r.name)}</span><span class="track"><i style="--color:${r[key]<0?'var(--muted)':colors[i]};width:${width}%;min-width:${width?'2px':0}"></i></span>
-      <b>${value}</b>${top.length<4?`<small>${esc(r.item.path)}</small>`:''}</button>`;
+      <b>${value}</b>${top.length<4?`<small>${esc(r.displayPath)}</small>`:''}</button>`;
   }).join('')||`<div class="empty">${items.length?'目录大小未记录':'当前范围没有可展示的目录'}</div>`;
   const date=s=>String(s||'').slice(0,10).replaceAll('-','.');
   $('chartFoot').innerHTML=`<span class="row">${icon(grow?'history':'info')}${grow?
@@ -1680,12 +1726,160 @@ function rankingPanel(){
     const entries=pool.filter(r=>(r.name+' '+r.item.path).toLowerCase().includes(q));
     $('rankList').innerHTML=`<div class="menuCaption">${grow?'较上次变化':'当前占用'} · ${entries.length} 项</div>`+
       entries.slice(offset,offset+50).map((r,i)=>`<button class="fullRank" data-entry="${r.id}"><strong>${offset+i+1}</strong>
-        <span>${esc(r.name)}<small>${esc(r.item.path)}</small></span><b>${grow?signed(r.delta):fmt(r.bytes)}</b></button>`).join('')+
+        <span>${esc(r.name)}<small>${esc(r.displayPath)}</small></span><b>${grow?signed(r.delta):fmt(r.bytes)}</b></button>`).join('')+
       (entries.length>50?`<div class="pair"><button id="rankPrev" class="btn" ${offset?'':'disabled'}>上一页</button><button id="rankNext" class="btn" ${offset+50>=entries.length?'disabled':''}>下一页</button></div>`:'');
     if($('rankNext'))for(const step of [1,-1])$(step===1?'rankNext':'rankPrev').onclick=()=>{draw(offset+step*50);$('drawer').scrollTop=0};
   };
   $('rankFind').oninput=()=>draw();draw();
 }
+const labels={analyzer_state:'分析状态',extension_staging:'扩展安装暂存',cache:'缓存',logs:'日志',crash_dump:'崩溃转储',runtime:'运行环境',model:'本地模型',mixed:'混合离线存储',
+  user_data:'本地资料',database:'数据库',rollback_backup:'回滚副本',session:'会话',archive:'归档',install:'安装文件',
+  update_payload:'安装与更新载荷',temporary:'临时产物',downloads:'下载',unknown:'用途未识别',venv:'虚拟环境',project:'项目'};
+const routes={protect:'保留',review:'待复核',inspect:'需核实',app_managed:'应用管理',plan_only:'仅规划'};
+const impacts={cache:'可能重新生成。先确认应用规则与使用状态。',logs:'保留排障所需日志，确认写入已停止。',crash_dump:'先核对排障需求。',
+  mixed:'可能影响离线访问或站点状态，请在应用内核对。',database:'数据库及日志需一同保留。',user_data:'可能含账号、设置或本地资料。',
+  session:'会话历史默认保留。未读取正文。',archive:'归档内容默认保留。',rollback_backup:'影响撤销与恢复。尚未核实产品是否支持调整保留策略。',
+  model:'仅按仓库统计，共享块与独占空间需要另行验证。',runtime:'先核实各版本的依赖和重建方式。',update_payload:'核实安装状态、待重启和修复来源。'};
+const reasons={same_volume:'同一卷',same_pool:'共享容量池',pool_unknown:'容量池关系未知',identity_unknown:'卷身份未知',image_on_source:'映像位于源卷',
+  connection_unknown:'连接方式或选择范围待核实',not_writable:'缺少可写证明',read_only:'目标卷离线或只读',image_unknown:'映像后备位置未知',stale:'容量时效待核实',preflight:'需核实兼容性与应用支持',
+  incompatible:'不兼容或仍在写入',peak_unknown:'峰值未知',capacity_unknown:'容量或暂存未知',scratch_short:'源端暂存不足',target_short:'目标预算不足',offline:'离线记录'};
+const diagData=()=>!data.redacted&&data.diagnostics?.version===1&&data.diagnostics.scan_id===data.scan_id?data.diagnostics:null;
+const inScope=s=>activeVolume===-1||matchVolume(s.mount||s.root)===activeVolume;
+const measured=n=>known(n)?fmt(n):'未测量';
+const appName=v=>v.app_id==='unknown_app'?'未归属应用':v.app_id;
+const amount=(v,k='bytes')=>v[k+'_decimal']?String(v[k+'_decimal'])+' B':measured(v[k]);
+function scopedApps(diag){
+  const ids=new Set(list(diag?.scopes).filter(inScope).map(s=>s.id));
+  return list(diag?.apps).filter(a=>ids.has(a.scope_id));
+}
+function renderOverview(){
+  const d=diagData(),block=$('diagnostic'),facts=[],messages=[];
+  block.hidden=true;block.innerHTML='';block.onclick=null;
+  if(data.redacted)return;
+  const scopes=list(d?.scopes).filter(inScope);
+  const sum=k=>scopes.every(s=>known(s[k]))?scopes.reduce((n,s)=>n+s[k],0):null;
+  const target=d?.target;
+  if(target&&inScope(target)){
+    facts.push([target.mount+' 可用空间目标',amount(target,'target_free_bytes')],['当前缺口',amount(target,'gap_bytes')]);
+    const ba=data.before_after;
+    if(ba?.verification_status==='verified_by_rescan'&&mountKey(ba.drive)===mountKey(target.mount)&&known(ba.free_after_bytes)&&known(target.target_free_bytes))
+      facts.push(['复扫时缺口',fmt(Math.max(0,target.target_free_bytes-ba.free_after_bytes))]);
+    const ids=new Set(scopes.filter(s=>mountKey(s.mount)===mountKey(target.mount)).map(s=>s.id));
+    const caches=scopedApps(d).filter(a=>ids.has(a.scope_id)).flatMap(a=>list(a.parts)).filter(p=>p.route==='review'&&p.role==='cache');
+    const review=caches.reduce((n,p)=>n+(p.bytes||0),0);
+    if(review>0&&target.gap_bytes>review)messages.push('待复核缓存共 '+fmt(review)+'，仅看这部分仍不足以填补缺口。');
+  }
+  if(scopes.length){
+    facts.push(['已读逻辑量',measured(sum('observed_bytes'))],['未归属应用',measured(sum('unassigned_bytes'))]);
+    if(scopes.some(s=>s.allocated_files))facts.push(['分配量估算',measured(sum('allocated_estimate_bytes'))]);
+    if(sum('link_paths'))messages.push('已知硬链接重复路径量 '+measured(sum('duplicate_link_bytes'))+'，独占量未知。');
+    const unknown=sum('unknown_size_files');
+    if(unknown)messages.push(unknown+' 个文件长度未知，仅展示已知小计。');
+    if(scopes.some(s=>s.quality!=='ok'||!s.aggregation_complete))messages.push('覆盖不完整或未知，未读区域大小未知。');
+    messages.push('逻辑量按路径统计，不能直接推算可释放空间。');
+    if(d.truncation)messages.push(d.truncation);
+  }
+  if(data.comparison&&!data.comparison.comparable)messages.push(data.comparison.note);
+  if(data.history_mode==='off')messages.push('本轮未记录历史。连续观察可在本机采集时启用 --history-mode record。');
+  if(!facts.length&&!messages.length)return;
+  const links=[];
+  if(scopedApps(d).length)links.push(['detail','查看应用构成']);
+  if(list(d?.growth?.post_event_observations).some(v=>activeVolume===-1||matchVolume(v.path)===activeVolume))
+    links.push(['post','查看清理后变化']);
+  if(d?.planning&&(activeVolume===-1||inScope({mount:d.focus_volume})))links.push(['plans','查看迁移规划']);
+  block.hidden=false;
+  block.innerHTML=(facts.length?'<div class="facts-grid">'+facts.map(([k,v])=>'<div><p>'+esc(k)+'</p><b>'+esc(v)+'</b></div>').join('')+'</div>':'')+notes(messages)+
+    (links.length?'<div class="shortcuts">'+links.map(([id,text])=>'<button class="link" data-view="'+id+'">'+text+icon('right')+'</button>').join('')+'</div>':'');
+  block.onclick=e=>{
+    const id=e.target.closest('[data-view]')?.dataset.view;
+    if(!id)return;
+    renderInsights(id);
+    $('insights').scrollIntoView({block:'start'});
+    $('insights').querySelector('[aria-pressed=true]')?.focus({preventScroll:true});
+  };
+}
+function showApp(v,d){
+  const parts=v.instances.flatMap(a=>list(a.parts));
+  const keep=parts.filter(p=>p.route==='protect');
+  const sum=values=>values.every(p=>known(p.bytes))?fmt(values.reduce((n,p)=>n+p.bytes,0)):'未测量';
+  let html=pairs([['已知逻辑量',sum(parts)],['需保留',sum(keep)],['实例数',v.instances.length],['文件数',v.files]]);
+  html+=notes(['按用途互斥计量。版本与工具详情引用同一批数据。']);
+  for(const a of v.instances){
+    const s=d.scopes.find(s=>s.id===a.scope_id);
+    html+='<h3>'+esc((s?.mount||'')+' · '+a.instance_ref+' · '+amount(a))+'</h3>';
+    for(const p of list(a.parts)){
+      const ai=list(d.ai).find(t=>t.part_ref===p.id);
+      const dirs=list(p.directories);
+      const renderDirs=values=>pairs(values.map(r=>[r.path,amount(r)]));
+      html+='<details class="part"><summary>'+esc([lookup(labels,p.role,p.role),lookup(routes,p.route,'需核实'),p.profile_key||p.profile_ref,amount(p)].filter(Boolean).join(' · '))+'</summary>'+
+        notes([lookup(impacts,p.role,'请先确认用途与备份。'),p.rule,p.unknown_size_files?'另有 '+p.unknown_size_files+' 个未知长度文件':'',
+          ai&&ai.sessions?'关联会话组 '+ai.sessions+'，未读取正文。':''])+
+        pairs([['文件数',p.files],...(ai?Object.entries(ai.ages||{}).map(([k,n])=>[k==='unknown'?'时间未知':k+' 天',measured(n)]):[])])+
+        (ai?.models?pairs(list(ai.models.models).map(m=>['模型 '+m.index,'关联 '+measured(m.associated_bytes)+' · 独占上限 '+measured(m.exclusive_bytes)])):'')+
+        renderDirs(dirs.slice(0,10))+(dirs.length>10?'<details><summary>查看更多目录</summary>'+renderDirs(dirs.slice(10))+'</details>':'')+
+        (p.other_count?notes(['另有 '+p.other_count+' 项，共 '+amount(p,'other_bytes')]):'')+'</details>';
+    }
+    const versions=list(d.versions).filter(t=>t.instance_ref===a.instance_ref);
+    if(versions.length){
+      html+='<h3>待核对版本</h3>'+notes(['低版本可能仍在使用。核对配置档、依赖、更新和回退要求后再通过应用管理。']);
+      for(const r of versions){
+        const status=lookup({protected:'保留',active:'仍有引用',pending:'等待更新',rollback:'需回退',conflict:'证据冲突',obsolete_review:'仅供复核'},r.status,'证据不足');
+        html+=pairs([[r.component+' '+(r.version||'未知版本'),status+' · '+amount(r)]])+notes([r.evidence?.active?'发现活动或安装引用':'',r.evidence?.launcher?'启动器仍指向此版本':'',
+          list(r.evidence?.profiles).some(x=>x===true)?'仍有配置档引用此版本':'',r.evidence?.dependency?'其他组件仍依赖此版本':'',r.evidence?.obsolete?'发现废弃标记':'',r.evidence?.evidence_incomplete?'未核实完整引用范围':'']);
+      }
+    }
+  }
+  show(v.app,html);
+}
+function showTrend(v){
+  const period=r=>r?pairs([['采集区间',new Date(r.from_ts*1000).toLocaleString()+' → '+new Date(r.to_ts*1000).toLocaleString()],
+    ['样本数',r.samples],['实际跨度',dim(r.span_seconds/3600,3)+' 小时'],['净变化',signed(r.delta_bytes)],
+    ['日均变化',measured(r.bytes_per_day??r.per_day_bytes)]]):'';
+  const app=list(diagData()?.apps).find(a=>a.instance_ref===v.instance_ref);
+  const changes=list(v.parts).map(c=>{
+    const p=list(app?.parts).find(part=>part.id===c.part_ref);
+    const name=lookup(labels,p?.role,p?.role||'未知');
+    return [name+(p?.role==='extension_staging'?' · 来源待核实':''),signed(c.delta_bytes)];
+  });
+  show(appName(v)+' · 占用变化','<h3>本轮较上轮</h3>'+period(v)+pairs(changes)+
+    (v.decomposition_complete?pairs([['增加',measured(v.gross_growth)],['减少',measured(v.gross_reduction)]]):notes(['有变化未能分解']))+
+    '<h3>长期观察</h3>'+period(v.window)+notes([v.sustained?'最近两个区间持续增长':'']));
+}
+const chosen=new Set();
+function showPlan(p,plans){
+  const checked=chosen.has(p);
+  const sameDest=v=>(p.pool_ref&&p.pool_ref===v.pool_ref)||(p.destination_ref&&p.destination_ref===v.destination_ref)||v.mount===p.mount;
+  const others=[...chosen].filter(v=>v!==p&&sameDest(v));
+  const budget=Math.min(p.budget_bytes,...others.map(v=>v.budget_bytes));
+  const reserved=others.reduce((n,v)=>n+(v.peak_bytes??v.logical_bytes),0);
+  const remaining=known(p.budget_bytes)&&Number.isSafeInteger(reserved)?Math.max(0,budget-reserved):null;
+  const pending=p.status==='needs_evidence'&&known(p.logical_bytes)&&known(p.budget_bytes);
+  const selectable=p.status==='reviewable'||pending;
+  show('迁移规划 · '+lookup(labels,p.workload,p.workload),notes(['静态方案。验证期间保留原件，预计源卷减量为 0。'])+
+    pairs([['目标卷',p.mount],['逻辑搬运量',amount(p,'logical_bytes')],['所需峰值',amount(p,'peak_bytes')],['保留余量',amount(p,'reserve_bytes')],
+      ['目标预算',amount(p,'budget_bytes')],['扣除其他已选项后',measured(remaining)],['源端暂存',amount(p,'source_scratch_bytes')],['原件退役后独占估计',amount(p,'source_relief_estimate_bytes')]])+
+    notes(list(p.blockers).map(k=>lookup(reasons,k,'需核实')))+'<h3>迁移前</h3>'+notes(list(p.preconditions))+'<h3>验证与回退</h3>'+notes([p.verification,p.rollback])+
+    (pending?notes(['仅试算逻辑量下限。缺少峰值或预检证据，不能判定组合可行。']):'')+
+    (selectable?'<button id="selectPlan" class="btn primary">'+(checked?'取消选择':pending?'加入容量试算':'加入组合')+'</button>':''));
+  if(!selectable)return;
+  $('selectPlan').onclick=()=>{
+    if(checked)chosen.delete(p);
+    else{
+      const items=[...chosen],refs=v=>[...list(v.source_refs),...list(v.shared_refs)];
+      if(items.some(v=>(p.exclusive_group&&v.exclusive_group===p.exclusive_group)||refs(v).some(k=>refs(p).includes(k))))return toast('与已选方案重叠');
+      const peak=reserved+(p.peak_bytes??p.logical_bytes);
+      const scratch=items.reduce((n,v)=>n+(v.source_scratch_bytes??0),p.source_scratch_bytes??0);
+      if(!Number.isSafeInteger(budget)||!Number.isSafeInteger(peak)||!Number.isSafeInteger(scratch))return toast('缺少容量证据');
+      if(!pending&&(!known(p.peak_bytes)||!known(p.source_scratch_bytes)||!known(plans.source_free_bytes)))return toast('缺少峰值或暂存证据');
+      if(peak>budget)return toast('目标预算还差 '+fmt(peak-budget));
+      if(known(plans.source_free_bytes)&&scratch>plans.source_free_bytes)return toast('源端暂存不足');
+      chosen.add(p);
+    }
+    $('drawer').close();renderInsights('plans',insightPage);
+  };
+}
+
+let appQuery='';
 function renderInsights(which='',offset=0){
   const extra=data.inspection||data.inspector||data;
   const scan=extra.result||extra;
@@ -1697,23 +1891,64 @@ function renderInsights(which='',offset=0){
     if(!selected.length)return;
     const records=selected.map(v=>({v,title:main(v),sub:sub(v),bytes:toBytes(v.bytes??v.size_bytes??v.total_bytes??v.size)}))
       .sort(byNumber('bytes',true));
+    records.forEach((r,i)=>{
+      const group=privateGroup(r.v.path)||privateGroup(r.sub);
+      if(group){r.title=group+' '+(i+1);r.sub='查看原始明细';}
+    });
     groups.push({id,title,records,note,global:!local&&activeVolume!==-1});
   }
   const cnt=n=>known(n)?n.toLocaleString('zh-CN')+' 个文件':'数量未记录';
   const fileName=v=>v.name||String(v.path||'').split(/[\\/]/).pop()||'未命名';
   const fileInfo=v=>[v.path,v.modified||v.mtime,typeof v.hint==='string'?v.hint:''].filter(Boolean).join(' · ');
+  const d=diagData(), detail=scopedApps(d), appMap=new Map();
+  for(const app of detail){
+    const k=appName(app);
+    if(!appMap.has(k))appMap.set(k,{app:k,instances:[],files:0,bytes:0});
+    const row=appMap.get(k);
+    row.instances.push(app);row.files+=app.files;
+    row.bytes=known(row.bytes)&&known(app.bytes)?row.bytes+app.bytes:null;
+  }
+  if(appMap.size){
+    const rows=[...appMap.values()].filter(v=>v.app.toLowerCase().includes(appQuery.toLowerCase())).sort(byNumber('bytes',true));
+    groups.push({id:'detail',title:'应用占用',records:rows.map(v=>({v,title:v.app,bytes:v.bytes,sub:v.instances.length+' 个实例 · '+cnt(v.files)})),
+      note:'点击应用查看用途、保留理由、配置档和版本证据。'});
+  }
+  const ids=new Set(detail.map(a=>a.instance_ref));
+  const trends=list(d?.growth?.rows).filter(r=>ids.has(r.instance_ref)&&known(r.delta_bytes));
+  if(trends.length)groups.push({id:'trends',title:'应用变化',records:trends.map(v=>({v,title:appName(v),bytes:v.delta_bytes,sub:(v.delta_bytes<0?'减少':v.delta_bytes?'增加':'持平')+' · '+signed(v.delta_bytes)})),note:'按同一范围的互斥分项解释净变化。'});
+  const post=list(d?.growth?.post_event_observations).filter(v=>activeVolume===-1||matchVolume(v.path)===activeVolume);
+  if(post.length)groups.push({id:'post',title:'清理后观察',records:post.map((v,i)=>({v,title:privateGroup(v.path)?privateGroup(v.path)+' '+(i+1):fileName(v),bytes:v.post_delta_bytes,sub:lookup({verified:v.regrowth_bytes>100*2**20?'复扫后回长超过 100 MiB':'复扫后净变化',no_reduction:'复扫未见减少',reappeared:'同路径重新出现',waiting:'本轮未观测，等待复查'},v.status,'缺清理后基线')})),note:'逐路径复扫与卷可用空间变化分开统计。'});
+  if(d?.planning&&(activeVolume===-1||inScope({mount:d.focus_volume}))){
+    const plans=list(d.migration?.plans);
+    const selection=[...chosen];
+    const logical=selection.reduce((n,p)=>n+p.logical_bytes,0);
+    const relief=selection.every(p=>p.status==='reviewable'&&known(p.source_relief_estimate_bytes))?
+      selection.reduce((n,p)=>n+p.source_relief_estimate_bytes,0):null;
+    const gap=known(relief)&&known(d.target?.gap_bytes)?fmt(Math.max(0,d.target.gap_bytes-relief)):'未知';
+    const result=chosen.size?'已选 '+chosen.size+' 项，逻辑量 '+fmt(logical)+'。'+
+      (selection.some(p=>p.status!=='reviewable')?'仅为下限试算，峰值或条件待核实。':'')+
+      (d.target?'原件退役后预计缺口 '+gap+'。':''):'显示逻辑搬运量。';
+    groups.push({id:'plans',title:'迁移规划',records:plans.map(v=>({v,title:(v.app_id&&v.app_id!=='unknown_app'&&v.app_id!==v.workload?v.app_id+' · ':'')+lookup(labels,v.workload,v.workload)+' → '+v.mount,bytes:v.logical_bytes,
+      sub:chosen.has(v)?(v.status==='reviewable'?'已选':'已选 · 仅试算'):lookup({blocked:'已阻塞',reviewable:'可复核'},v.status,'需补充证据')})),
+      note:plans.length?'仅供规划。'+result:list(d.migration?.reasons).includes('no_workload')?'未识别到可规划的工作负载。':'未识别到合适的目标卷。'});
+  }
   add('types','文件类型',scan.types?.types||scan.file_types?.types||scan.file_types||scan.types,
     v=>v.ext||v.extension||v.name||'无扩展名',v=>cnt(v.count),'按扩展名归类，类型不代表清理风险。');
   add('big','大文件',scan.big?.files||scan.large_files?.files||scan.large_files||scan.big_files,
     fileName,fileInfo,'请先核对用途和备份。单个文件可能已计入所属目录。',true);
+  const oldGroups=list(data.multi_version_groups||data.rules?.multi_version_groups||scan.multi_version_groups);
+  const oldVersions=oldGroups.flatMap(g=>list(g?.removable).filter(v=>v&&typeof v==='object').map(v=>({
+    version:v.version,size_bytes:v.size_bytes,path:g.path})));
+  add('legacyVersions','待核对版本',oldVersions,v=>v.version||'未知版本',v=>v.path,
+    '旧报告只按目录名排序。需在应用内核对启动引用、配置档和回退要求。',true);
   const apps=list(scan.apps?.apps||scan.apps||scan.applications).filter(Boolean);
   const unassignedApp=v=>v.app==='unknown_app'||v.identified===false;
   const other=scan.apps?.unassigned_bytes??apps.find(unassignedApp)?.bytes;
   const appNote='按路径推断应用归属，可能包含用户数据。'+(known(other)&&other>0?
     '另有 '+fmt(other)+' 无法归属，可能包含系统、项目和个人文件。':'');
   const identified=apps.filter(v=>!unassignedApp(v));
-  add('apps','应用占用',identified,v=>v.app||v.name||'未识别',v=>cnt(v.files),appNote);
-  if(!identified.length&&known(other)&&other>0){
+  if(!d?.scopes?.length)add('apps','应用占用',identified,v=>v.app||v.name||'未识别',v=>cnt(v.files),appNote);
+  if(!d?.scopes?.length&&!identified.length&&known(other)&&other>0){
     groups.push({id:'apps',title:'应用占用',records:[],note:'没有可列出的应用。'+appNote,global:activeVolume!==-1});
   }
   add('userdata','个人资料',scan.userdata?.dirs,fileName,v=>v.path,'保留原文件，迁移前先确认备份。',true);
@@ -1727,19 +1962,27 @@ function renderInsights(which='',offset=0){
   const current=groups.find(g=>g.id===which)||groups[0];
   const {records,note,global}=current;
   selectedInsight=current.id;
-  const pages=Math.ceil(records.length/6);
+  const pages=Math.max(1,Math.ceil(records.length/5));
   insightPage=Math.min(pages-1,Math.max(0,offset));
-  const top=records.slice(insightPage*6,insightPage*6+6);
+  const top=records.slice(insightPage*5,insightPage*5+5);
   const tabs=groups.map(g=>`<button data-insight="${g.id}" class="tab" aria-pressed="${g===current}">${g.title}</button>`).join('');
   const total=top.reduce((n,r)=>n+(r.bytes||0),0);
-  const strip=total&&top.length>1?`<div class="breakdown" aria-hidden="true">${top.map((r,i)=>`<i style="background:${colors[i]};flex:${(r.bytes||0)/total}"></i>`).join('')}</div>`:'';
+  const strip=total&&top.length>1&&top.every(r=>r.bytes>=0)?`<div class="breakdown" aria-hidden="true">${top.map((r,i)=>`<i style="background:${colors[i]};flex:${(r.bytes||0)/total}"></i>`).join('')}</div>`:'';
   $('insights').hidden=false;
   $('insights').innerHTML=`<div class="pair"><h2>空间构成</h2><div class="segments" role="group" aria-label="空间分析视图">${tabs}</div></div>
     <div class="insightNote">${global?'全机统计 · ':''}${esc(note)} 仅比较本页所列项目，不计入清理候选总量。</div>${strip}
+    ${current.id==='detail'?'<input type="search" id="appQuery" placeholder="搜索应用" aria-label="搜索应用">':''}
     <div class="records">${top.map((r,i)=>`<button data-insight-row="${i}" class="record row" title="${esc(r.sub)}">
       <i class="dot" style="color:${colors[i]}"></i><span class="ellipsis"><b>${esc(r.title)}</b><small>${esc(r.sub)}</small></span>
-      <span class="amount">${fmt(r.bytes)}</span>${icon('right','arrow')}</button>`).join('')}</div>
+      <span class="amount">${current.id==='trends'||current.id==='post'?signed(r.bytes):measured(r.bytes)}</span>${icon('right','arrow')}</button>`).join('')}</div>
     ${pages>1?`<div class="pair pages"><button data-stats="-1" ${insightPage?'':'disabled'} class="link">上一页</button>${insightPage+1} / ${pages}<button data-stats="1" ${insightPage+1<pages?'':'disabled'} class="link">下一页</button></div>`:''}`;
+  if(current.id==='detail'){
+    $('appQuery').value=appQuery;
+    $('appQuery').oninput=e=>{
+      if(e.isComposing)return;
+      appQuery=e.target.value;renderInsights('detail');$('appQuery').focus();
+    };
+  }
   $('insights').onclick=e=>{
     const control=e.target.closest('button');if(!control)return;
     const {insight,stats,insightRow}=control.dataset;
@@ -1747,9 +1990,13 @@ function renderInsights(which='',offset=0){
     if(stats)return renderInsights(current.id,insightPage+Number(stats));
     const r=top[Number(insightRow)];if(!r)return;
     const v=r.v;
+    if(current.id==='detail')return showApp(v,d);
+    if(current.id==='trends')return showTrend(v);
+    if(current.id==='plans')return showPlan(v,d.migration);
+    if(current.id==='post')return show(r.title,notes([r.sub,v.path])+pairs([['清理前',measured(v.before_bytes)],['复扫',measured(v.after_bytes)],['本轮',measured(v.current_bytes)],['相对复扫',signed(v.post_delta_bytes)],['相对清理前',signed(v.since_before_bytes)]]));
     const pairsList=[['逻辑大小',fmt(r.bytes)],['磁盘分配',known(v.allocated_bytes)?fmt(v.allocated_bytes):''],
       ['最大文件',v.max_file?.path],['文件大小',v.max_file&&fmt(v.max_file?.bytes)],['依据',v.evidence]];
-    show(current.title,`<h3>${esc(r.title)}</h3>`+notes([r.sub,note])+pairs(pairsList.filter(row=>row[1]))+
+    show(current.title,`<h3>${esc(r.title)}</h3>`+notes([r.sub==='查看原始明细'?(v.path||r.sub):r.sub,note])+pairs(pairsList.filter(row=>row[1]))+
       (list(v.top_dirs).length?'<h3>主要目录</h3>'+list(v.top_dirs).filter(Boolean).map(d=>notes([d.path,fmt(d.bytes)])).join(''):''));
   };
 }
@@ -1780,8 +2027,8 @@ function renderList(){
   });
   $('count').textContent=filtered.length;
   $('rows').innerHTML=filtered.slice(page*perPage,(page+1)*perPage).map(r=>`<tr data-entry="${r.id}">
-    <td><button class="entry row" style="width:100%" title="${esc(r.item.path)}">${folder(r)}
-      <span class="ellipsis"><b>${esc(r.name)}</b><small>${r.item.kind==='file'?'文件 · ':r.item.kind==='directory'?'目录 · ':''}${esc(r.item.path)}</small></span></button></td>
+    <td><button class="entry row" style="width:100%" title="${esc(r.displayPath)}">${folder(r)}
+      <span class="ellipsis"><b>${esc(r.name)}</b><small>${r.item.kind==='file'?'文件 · ':r.item.kind==='directory'?'目录 · ':''}${esc(r.displayPath)}</small></span></button></td>
     <td class="amount">${fmt(r.bytes)}</td><td>${deltaHTML(r.delta)}</td>
     <td><span class="pill ${r.t}"><i class="dot"></i>${tierLabels[r.t]}</span></td>
     <td><span class="state row ${nextAction(r)[2]}" title="执行状态 · ${states[r.state]}">${icon(nextAction(r)[0])}${nextAction(r)[1]}</span></td>
@@ -1813,7 +2060,7 @@ function showEntry(id){
   const profile=String(i.content_profile||'').replace('目录规则 cache_family','目录名匹配应用缓存规则').replace('目录规则 broad_cache_name','目录名可能与缓存、日志或临时文件有关').replace('目录规则 crash_dumps','目录名匹配崩溃转储规则').replace('目录规则 ambiguous_dumps','目录名含 dumps，内容需要进一步确认');
   const ledger=lookup({counted:'计入统计',covered:'已由上级统计',pending:'待核对，未纳入合计'},i.ledger_status,'未知');
   const apps=[...new Set([...list(i.blocking_processes),...list(i.kill_processes)].map(v=>typeof v==='string'?v:v?.name).filter(Boolean))];
-  const reason=[profile,i.why_manual,i.why_keep===suggestion(r)?'':i.why_keep,i.risk,extra,
+  const reason=[r.protection?lookup(impacts,r.protection,'含需保留的资料，请勿整目录清理。'):'',profile,i.why_manual,i.why_keep===suggestion(r)?'':i.why_keep,i.risk,extra,
     i.indirect_release!==suggestion(r)?i.indirect_release:'',i.auto_reclaim,i.open_note,
     apps.length?'需先退出 '+apps.join('、'):'',...list(i.exec_caveats)];
   const detail=[['类型',i.kind==='file'?'文件':'目录'],['磁盘',volumes[r.vol]?.name],['文件数',known(i.files)?i.files.toLocaleString('zh-CN'):null],
@@ -1940,7 +2187,8 @@ function scrollList(){ $('directories').scrollIntoView({block:'start'}); }
 // Capture a portable, read-only copy before adding the local service navigation.
 const classicUrl=$('load').dataset.classic;
 delete $('load').dataset.classic;
-const source='<!doctype html>\n'+document.documentElement.outerHTML;
+const embeddedPattern=/(<script id="analysis"[^>]*>)[\s\S]*?(<\/script>)/;
+const source='<!doctype html>\n'+document.documentElement.outerHTML.replace(embeddedPattern,'$1{}$2');
 function download(name,content,type){
   const blob=new Blob([content],{type}),url=URL.createObjectURL(blob);
   const a=document.createElement('a');
@@ -1967,7 +2215,7 @@ function sharedReport(report){
   const coverage={status:pick(ledger.coverage.status,['limited','suspect','reused','unknown'],'partial'),
     complete:false,partial:true,method:'脱敏副本',files_scanned:number(ledger.coverage.files_scanned)};
   const shared={schema_version:1,redacted:true,system:{},coverage,
-    notices:['脱敏副本仅保留分级、状态和统计数字。名称、路径、设备信息、历史和操作信息均已移除。'],
+    notices:['脱敏副本保留分级、状态、精确数量和字节数。名称、路径、设备信息、历史和操作信息均已移除。'],
     ledger:{coverage,candidate_total:measure(ledger.candidate_total),
       not_recommended_total:measure(ledger.not_recommended_total),
       pending_count:number(ledger.pending_count),by_nature:counters(Object.keys(tierLabels),ledger.by_nature),
@@ -1987,7 +2235,7 @@ function sharedReport(report){
 }
 function portableHTML(report){
   const safe=JSON.stringify(report).replaceAll('<','\\u003c');
-  const pattern=/(<script id="analysis"[^>]*>)[\s\S]*?(<\/script>)/;
+  const pattern=embeddedPattern;
   if(!pattern.test(source))throw Error('未找到报告数据，已停止导出');
   return source.replace(pattern,(_,start,end)=>start+safe+end);
 }

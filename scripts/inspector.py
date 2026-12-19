@@ -67,6 +67,7 @@ class Budget:
         self.rows = 0
         self.errors = 0
         self.malformed = 0
+        self.unknown_size_files = 0
         self.warnings = []
         self.truncated = False
 
@@ -87,6 +88,7 @@ class Budget:
             "rows": self.rows,
             "errors": self.errors,
             "malformed_rows": self.malformed,
+            "unknown_size_files": self.unknown_size_files,
             "elapsed_ms": int((time.time() - self.started) * 1000),
             "truncated": self.truncated,
         }
@@ -99,12 +101,16 @@ def _rows(csvs, budget):
             budget.warnings.append("CSV 不存在，跳过：%s" % p)
             continue
         stats = {"malformed": 0}
-        for row in inventory.iter_rows_counted(p, stats):
+        for path, size, status in inventory.iter_measurements(p, stats):
+            if status != "known":
+                if status == "invalid_size":
+                    budget.unknown_size_files += 1
+                continue
             budget.rows += 1
             if budget.check("读取 %s" % os.path.basename(p)):
                 budget.malformed += stats["malformed"]
                 return
-            yield row
+            yield path, size
         budget.malformed += stats["malformed"]
 
 
@@ -182,21 +188,9 @@ class _Acc:
         return reason
 
     def _cat_cache(self, p):
-        """路径分类按目录缓存（同一目录下成千上万个文件只需判一次），
-        只有「目录没命中规则」时才回落到扩展名判数据库。"""
-        d = inventory.parent_of(p)
-        hit = self._cat.get(d, _MISS)
-        if hit is _MISS:
-            hit = inventory.category_of(d)
-            self._cat[d] = hit
-        cat, ev, cf = hit
-        if cat == "other":
-            ext = inventory.ext_of(p)
-            if ext in inventory.DB_EXTS:
-                return "database", "扩展名 %s" % ext, "unknown"
-        return hit
+        return inventory.classify_row(p, self._cat)[3]
 
-    def add(self, p, sz):
+    def add(self, p, sz, category=None):
         ext = inventory.ext_of(p)
         st = self.types.get(ext)
         if st is None:
@@ -240,10 +234,13 @@ class _Acc:
 
         # 缓存：目录基名命中安全缓存表，或路径分类为 cache
         base = inventory.base_of(d).lower()
+        category = category or self._cat_cache(p)
+        if category[0] in inventory.PROTECTED_ROLES or kind == "protected_user_dir":
+            return
         if base in SAFE_CACHE_BASENAMES:
             ck, ev, cf = "safe_cache_basename", "目录基名 %s" % base, "medium"
         else:
-            cat, evidence, conf = self._cat_cache(p)
+            cat, evidence, conf = category
             if cat != "cache":
                 ck = None
             else:
@@ -429,12 +426,12 @@ def cmd_risk(csvs, budget, path, depth=2, limit=50, live=False):
         base_name = inventory.base_of(child).lower()
         if reason:
             level, why = "high", [reason]
+        elif cat in inventory.PROTECTED_ROLES:
+            level, why = "high", ["路径分类为 %s，需保留或通过应用管理，依据为 %s" % (cat, evidence)]
         elif base_name in SAFE_CACHE_BASENAMES:
             level, why = "low", ["目录基名命中安全缓存表"]
         elif cat == "cache":
             level, why = "medium", ["路径分类为 cache：%s" % evidence]
-        elif cat in ("user_data", "database"):
-            level, why = "high", ["路径分类为 %s：%s" % (cat, evidence)]
         else:
             level, why = "unknown", ["无可靠判据，需要看内容"]
         out.append({
@@ -478,10 +475,10 @@ def cmd_all(csvs, budget, top=25, min_mb=100.0, limit=50, live=False):
     return summarize(_rows(csvs, budget), top, min_mb, limit, offline=not live)
 
 
-def summarize(rows, top=25, min_mb=100.0, limit=50, *, offline=True):
+def summarize(rows, top=25, min_mb=100.0, limit=50, *, offline=True, observer=None):
     """Consume a row stream once. Offline imports must not probe source paths."""
     acc = _Acc(top=top, min_mb=min_mb, limit=limit, offline=offline)
-    apps = inventory.app_profile(acc.feed(rows),
+    apps = inventory.app_profile(rows, inspector=acc, observer=observer,
                                  min_bytes=int(min_mb * 2 ** 20))
     return {
         "types": acc.types_result(),

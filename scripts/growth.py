@@ -28,6 +28,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+import contracts
+import math
 import inventory  # noqa: E402
 
 try:
@@ -58,7 +60,7 @@ def _now():
 
 
 def _norm(p):
-    return os.path.normpath(str(p)).rstrip("\\/").lower()
+    return contracts.path_key(str(p))
 
 
 def _parse_ts(s):
@@ -93,63 +95,120 @@ def load_cleanup_events(path=AUDIT_LOG):
                     e = json.loads(line)
                 except ValueError:
                     continue
-                if e.get("mode") not in ("rm", "trash") or not e.get("ok"):
+                if (not isinstance(e, dict) or e.get("mode") not in ("rm", "trash")
+                        or e.get("ok") is not True or e.get("dry_run")
+                        or e.get("status") not in (None, "deleted", "trashed")):
                     continue
                 if e.get("action") == "batch" or not e.get("path"):
                     continue
-                ts = _parse_ts(e.get("ts"))
+                ts = e["event_us"] / 1e6 if type(e.get("event_us")) is int else _parse_ts(e.get("ts"))
                 if not ts:
                     continue
                 key = _norm(e["path"])
-                if key not in events or ts > events[key]["ts"]:
-                    events[key] = {"ts": ts, "at": e.get("ts"), "mode": e.get("mode")}
+                if key not in events or ts >= events[key]["ts"]:
+                    events[key] = dict(e, ts=ts, at=e.get("ts"))
     except OSError:
         return events
     return events
 
 
 def dir_series(ent):
-    hist = [h for h in (ent.get("history") or [])
-            if isinstance(h, dict) and isinstance(h.get("size"), (int, float))]
-    return sorted(hist, key=lambda h: h.get("ts") or 0)
+    series = ent.get("history") or []
+    if ent.get("incomplete") or ent.get("unobserved") or any(
+            not isinstance(h, dict) or type(h.get("size")) is not int or h["size"] < 0
+            or type(h.get("ts")) not in (int, float) or not math.isfinite(h["ts"])
+            or h.get("observed") not in (None, "present", "measured_zero")
+            or (i and h["ts"] <= series[i - 1]["ts"]) for i, h in enumerate(series)):
+        return []
+    return series
 
 
-def growth_of(ent, window_days):
-    """窗口内增长：-> dict；样本不足返回 None。"""
+def growth_of(ent, window_days=None):
     series = dir_series(ent)
     if len(series) < MIN_SAMPLES:
         return None
     latest = series[-1]
-    cutoff = (latest.get("ts") or 0) - window_days * 86400
-    base = None
-    for h in series:
-        if (h.get("ts") or 0) <= cutoff:
-            base = h
-        else:
-            break
-    if base is None:
-        base = series[0]
-    span_days = max(0.0, ((latest.get("ts") or 0) - (base.get("ts") or 0)) / 86400.0)
-    if span_days < 0.5:
-        return None
-    delta = int(latest["size"]) - int(base["size"])
-    return {
-        "from_at": base.get("at"), "to_at": latest.get("at"),
-        "span_days": round(span_days, 2),
-        "from_bytes": int(base["size"]), "to_bytes": int(latest["size"]),
-        "delta_bytes": delta,
-        "bytes_per_day": int(delta / span_days),
-        "samples": len(series),
-    }
+    start = len(series) - 2
+    if window_days:
+        cutoff = latest["ts"] - window_days * 86400
+        start = min(range(len(series) - 1), key=lambda i: abs(series[i]["ts"] - cutoff))
+    base = series[start]
+    span = latest["ts"] - base["ts"]
+    days = span / 86400
+    delta = latest["size"] - base["size"]
+    return dict(from_at=base.get("at"), to_at=latest.get("at"),
+                from_ts=base["ts"], to_ts=latest["ts"], span_days=round(days, 4), span_seconds=span,
+                window_days=window_days if window_days and abs(days-window_days) <= min(1, window_days * .1) else None,
+                from_bytes=base["size"], to_bytes=latest["size"], delta_bytes=delta,
+                bytes_per_day=int(delta / days) if span >= 43200 else None,
+                sustained=len(series) >= 3 and series[-3]["size"] < series[-2]["size"] < latest["size"],
+                samples=len(series) - start)
 
 
-def _size_at(ent, ts):
-    """清理时刻附近的目录大小：取 ts 之前最近的一个样本。"""
+def post_event(path, ent, ev):
+    """Only a matching verified post-check can anchor a change. Never substitute an ordinary sample."""
     series = dir_series(ent)
-    if not series:
+    if (not series or ev.get("mode") not in ("rm", "trash") or ev.get("ok", True) is not True
+            or ev.get("action") == "batch" or ev.get("dry_run") or ev.get("cancelled")
+            or ev.get("status") not in (None, "deleted", "trashed")
+            or (ev.get("path") and _norm(ev["path"]) != _norm(path))):
         return None
-    before = [h for h in series if (h.get("ts") or 0) <= ts]
-    return int((before[-1] if before else series[0])["size"])
+    t = ev["event_us"] / 1e6 if ev.get("event_us") else ev.get("ts")
+    if not isinstance(t, (int, float)) or series[-1]["ts"] <= t:
+        return None
+    last = series[-1]
+    row = dict(path=path, mode=ev["mode"], cleaned_at=ev.get("at"), event_id=ev.get("event_id"),
+               current_bytes=last["size"], days_since_cleanup=round((last["ts"] - t) / 86400, 2),
+               status="missing_rescan")
+    check = ev.get("check", ev)
+    after = check.get("after_bytes")
+    verified = check.get("verified_us", 0) / 1e6
+    before = check.get("before_bytes")
+    if (not ev.get("event_id") or ev["event_id"] != check.get("event_id")
+            or check.get("verification_status") != "verified_by_rescan"
+            or not ent.get("scope_key") or ent["scope_key"] != check.get("scope_key")
+            or (ev.get("scope_key") and ev["scope_key"] != ent["scope_key"])
+            or (check.get("path") and _norm(check["path"]) != _norm(path))
+            or type(after) is not int or after < 0 or type(before) is not int or before < 0
+            or not 0 < check.get("taken_us", 0) / 1e6 <= t <= verified < last["ts"]):
+        return row
+    row.update(size_at_cleanup_bytes=after, before_bytes=before, after_bytes=after,
+               verified_us=check["verified_us"], dir_delta_bytes=max(0, before - after),
+               since_before_bytes=last["size"] - before, post_delta_bytes=last["size"] - after)
+    if not check.get("exists_after", True) or (last.get("object_id") and check.get("after_id")
+                                               and last["object_id"] != check["after_id"]):
+        row.update(status="reappeared")
+    elif before <= after:
+        row.update(status="no_reduction")
+    else:
+        row.update(status="verified", regrowth_bytes=last["size"] - after,
+                   is_cache=inventory.category_of(path)[0] == "cache")
+    return row
+
+
+def independent_changes(items):
+    nodes = {_norm(i["path"]): i for i in items}
+    totals, windows, excluded = {}, {}, set()
+    for key, item in nodes.items():
+        app = item["app"]
+        window = item["from_ts"], item["to_ts"]
+        if windows.setdefault(app, window) != window:
+            excluded.add(app)
+        parent = next((nodes[key[:i]] for i in range(1, len(key)) if key[:i] in nodes), None)
+        if parent:
+            if parent["app"] != app:
+                excluded.update((parent["app"], app))
+            continue
+        agg = totals.setdefault(app, dict(app=app, gross_growth=0, gross_reduction=0, net=0,
+                                           dirs=0, samples=0, span_days=item["span_days"]))
+        change = item["delta_bytes"]
+        agg["dirs"] += 1
+        agg["samples"] += item["samples"]
+        agg["gross_growth"] += max(change, 0)
+        agg["gross_reduction"] += max(-change, 0)
+        agg["net"] += change
+        agg["delta_bytes"] = agg["net"]
+    return {k: v for k, v in totals.items() if k not in excluded and k != "unknown_app"}
 
 
 def big_files_in_downloads(csvs, min_bytes=BIG_FILE_BYTES, limit=200):
@@ -179,14 +238,20 @@ def analyze(registry=None, csvs=None, events=None, window_days=7, min_mb=100,
     warnings = []
 
     growing, regrowth, recurrence, long_term = [], [], [], []
-    app_growth = {}
+    changes, observations = [], []
     dirs_with_history = 0
 
     for path, ent in dirs.items():
         if not isinstance(ent, dict) or ent.get("deleted"):
             continue
-        if (ent.get("size") or 0) < thresh:
-            continue
+        ev = events.get(_norm(path))
+        observation = post_event(path, ent, ev) if ev else None
+        if observation:
+            observations.append(observation)
+            if observation.get("regrowth_bytes", 0) > 100 * 2**20:
+                regrowth.append(observation)
+                if observation["is_cache"]:
+                    recurrence.append(observation)
         if len(dir_series(ent)) >= MIN_SAMPLES:
             dirs_with_history += 1
         g = growth_of(ent, window_days)
@@ -194,41 +259,22 @@ def analyze(registry=None, csvs=None, events=None, window_days=7, min_mb=100,
             continue
         app, _ev, _conf = inventory.app_of(path)
         cat, cat_ev, _cat_conf = inventory.category_of(path)
-        base = inventory.base_of(path).lower()
         item = dict(g, path=path, app=app or "unknown_app", category=cat,
                     category_evidence=cat_ev, tier=ent.get("tier"),
                     last_active_days=(None if not ent.get("mtime")
                                       else int((time.time() - ent["mtime"]) / 86400)))
+        changes.append(item)
+        if (ent.get("size") or 0) < thresh:
+            continue
         if g["delta_bytes"] > 0:
             growing.append(item)
-            if app:
-                agg = app_growth.setdefault(app, {"app": app, "delta_bytes": 0, "dirs": 0,
-                                                 "samples": 0})
-                agg["delta_bytes"] += g["delta_bytes"]
-                agg["dirs"] += 1
-                agg["samples"] += g["samples"]
-
-        # 清理后重新增长
-        ev = events.get(_norm(path))
-        if ev:
-            before = _size_at(ent, ev["ts"])
-            now_size = int((dir_series(ent)[-1] or {}).get("size", 0)) if dir_series(ent) else 0
-            if before is not None and now_size - before > 100 * 2 ** 20:
-                days = max(0.0, (time.time() - ev["ts"]) / 86400.0)
-                rg = {"path": path, "cleaned_at": ev["at"], "mode": ev["mode"],
-                      "days_since_cleanup": round(days, 2),
-                      "size_at_cleanup_bytes": before, "current_bytes": now_size,
-                      "regrowth_bytes": now_size - before,
-                      "is_cache": base in SAFE_CACHE_BASENAMES or cat == "cache"}
-                regrowth.append(rg)
-                if rg["is_cache"]:
-                    recurrence.append(rg)
 
         # 长期占用异常：30 天窗口增长超过 5 GB
         g30 = growth_of(ent, 30)
-        if g30 and g30["delta_bytes"] >= 5 * 2 ** 30:
+        if g30 and g30["window_days"] and g30["delta_bytes"] >= 5 * 2 ** 30:
             long_term.append(dict(g30, path=path, app=app or "unknown_app", category=cat))
 
+    app_growth = independent_changes(changes)
     growing.sort(key=lambda x: -x["delta_bytes"])
     regrowth.sort(key=lambda x: -x["regrowth_bytes"])
     recurrence.sort(key=lambda x: -x["regrowth_bytes"])
@@ -239,7 +285,7 @@ def analyze(registry=None, csvs=None, events=None, window_days=7, min_mb=100,
         if agg["delta_bytes"] < 1 * 2 ** 30:
             continue
         suggestions.append({
-            "text": "「%s」最近 %d 天增长 %.1f GB" % (app, window_days,
+            "text": "「%s」在 %.4g 天内增长 %.1f GiB" % (app, agg["span_days"],
                                                 agg["delta_bytes"] / 2 ** 30),
             "evidence": "来自 %d 个目录的大小样本（共 %d 个样本）"
                         % (agg["dirs"], agg["samples"]),
@@ -248,10 +294,10 @@ def analyze(registry=None, csvs=None, events=None, window_days=7, min_mb=100,
         })
     for rg in recurrence[:5]:
         suggestions.append({
-            "text": "缓存「%s」清理后 %.1f 天又增长 %.1f GB"
-                    % (inventory.base_of(rg["path"]), rg["days_since_cleanup"],
+            "text": "缓存清理后 %.1f 天又增长 %.1f GiB"
+                    % (rg["days_since_cleanup"],
                        rg["regrowth_bytes"] / 2 ** 30),
-            "evidence": "清理记录 %s（%s）；清理时 %.1f GB → 现在 %.1f GB"
+            "evidence": "清理记录 %s（%s）；清理时 %.1f GiB → 现在 %.1f GiB"
                         % (rg["cleaned_at"], rg["mode"],
                            rg["size_at_cleanup_bytes"] / 2 ** 30,
                            rg["current_bytes"] / 2 ** 30),
@@ -261,8 +307,8 @@ def analyze(registry=None, csvs=None, events=None, window_days=7, min_mb=100,
     for it in growing:
         if it["category"] == "logs" and it["delta_bytes"] >= 500 * 2 ** 20:
             suggestions.append({
-                "text": "「%s」持续产生大型日志：%s（%d 天 +%.1f GB）"
-                        % (it["app"], it["path"], it["span_days"],
+                "text": "「%s」日志增加（%.4g 天 +%.1f GiB）"
+                        % (it["app"], it["span_days"],
                            it["delta_bytes"] / 2 ** 30),
                 "evidence": "路径分类证据：%s" % it["category_evidence"],
                 "confidence": "medium",
@@ -271,9 +317,9 @@ def analyze(registry=None, csvs=None, events=None, window_days=7, min_mb=100,
     for it in long_term:
         if it["app"] in DEV_TOOL_APPS:
             suggestions.append({
-                "text": "开发工具缓存长期增长：「%s」30 天 +%.1f GB"
+                "text": "开发工具缓存长期增长：「%s」30 天 +%.1f GiB"
                         % (it["app"], it["delta_bytes"] / 2 ** 30),
-                "evidence": "目录 %s，样本 %d 个" % (it["path"], it["samples"]),
+                "evidence": "同范围样本 %d 个" % it["samples"],
                 "confidence": "medium",
                 "kind": "dev_cache_growth",
             })
@@ -288,7 +334,7 @@ def analyze(registry=None, csvs=None, events=None, window_days=7, min_mb=100,
                              if it["last_active_days"] is not None] or [None]) \
                 if idle else None
             suggestions.append({
-                "text": "下载目录里有 %d 个大文件，合计 %.1f GB%s"
+                "text": "下载目录里有 %d 个大文件，合计 %.1f GiB%s"
                         % (len(big_files), total / 2 ** 30,
                            ("，目录已 %d 天无活动" % days_idle)
                            if days_idle is not None and days_idle >= IDLE_DAYS else ""),
@@ -314,6 +360,7 @@ def analyze(registry=None, csvs=None, events=None, window_days=7, min_mb=100,
                   "cleanup_events": len(events), "csv_rows": rows},
         "growing": growing[:50],
         "regrowth_after_cleanup": regrowth[:30],
+        "post_event_observations": observations[:100],
         "cache_recurrence": recurrence[:30],
         "long_term": long_term[:30],
         "app_growth": sorted(app_growth.values(), key=lambda x: -x["delta_bytes"])[:20],

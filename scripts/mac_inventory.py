@@ -67,7 +67,7 @@ def _volume(path, system):
     return mount
 
 
-def _walk(root, device, stats, top, minimum):
+def _walk(root, device, stats, top, minimum, observer=None):
     """One traversal, no link following. Exclude incomplete subtrees from ranked sizes."""
     pending = [(root, None)]
     # Keep only ranked direct files and active directory counters, even when
@@ -110,7 +110,7 @@ def _walk(root, device, stats, top, minimum):
                         if current is None:
                             current = {"path": entry.path, "name": entry.name,
                                        "kind": "directory" if is_dir else "file",
-                                       "size_bytes": 0, "files": 0}
+                                       "size_bytes": 0, "files": 0, "object_id": str(meta.st_ino)}
                             if is_dir:
                                 directories.append(current)
                         if is_dir:
@@ -122,6 +122,8 @@ def _walk(root, device, stats, top, minimum):
                             offer(current)
                         stats["files"] += 1
                         stats["logical_bytes"] += meta.st_size
+                        if observer:
+                            observer.meta = meta
                         yield entry.path, meta.st_size
                     except OSError as exc:
                         _failure(stats, owner, exc)
@@ -140,7 +142,7 @@ def _failure(stats, owner, exc):
         owner["incomplete"] = True
 
 
-def collect(paths, system, *, minimum=0, top=40, inventory_out=None):
+def collect(paths, system, *, minimum=0, top=40, inventory_out=None, observer=None):
     """Stream each regular file into the inspector and an optional new CSV."""
     if minimum < 0 or top < 1:
         raise ValueError("--min-mb 不能为负，--top 必须大于零")
@@ -165,12 +167,15 @@ def collect(paths, system, *, minimum=0, top=40, inventory_out=None):
                              device=str(meta.st_dev), inode=str(meta.st_ino), files=0, logical_bytes=0,
                              denied=0, failed=0, links_skipped=0, mounts_skipped=0)
                 targets.append(stats)
-                for path, size in _walk(str(root), meta.st_dev, stats, top, minimum):
+                if observer:
+                    observer.root, observer.mount = str(root), stats["drive"]
+                    observer.unit(observer.mount, observer.root)
+                for path, size in _walk(str(root), meta.st_dev, stats, top, minimum, observer):
                     if writer:
                         writer.writerow((path, size))
                     yield path, size
 
-        inspection = inspector.summarize(rows(), offline=True)
+        inspection = inspector.summarize(rows(), offline=True, observer=observer)
 
     groups = {str(i): t.pop("items") for i, t in enumerate(targets)}
     details = []

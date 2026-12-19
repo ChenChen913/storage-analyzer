@@ -21,6 +21,12 @@ description: >
 
 对 Windows（主）/ macOS（次）做一次只读存储分析，产出交互式 HTML 报告。流程：环境体检 → 扫描 → 增量审计 → 分析分级 → 执行状态探测 → 生成网页 → 清理与复扫验证 → 收尾。
 
+## 深度分析和历史边界
+
+用 `analyze --detail deep` 复用本轮文件流。Mac 摘要缺少逐文件数据，仅建议用户明确指定 `--roots`。离线清单不补读本机文件。显式 `--local-evidence` 限本机深度扫描，禁止读取会话、回滚副本、认证或源码正文。持久存储优先保留。迁移使用 `--plan-migration` 生成静态条件，多个源卷用 `--focus-volume` 指定，不执行文件操作。
+
+历史默认关闭。连续观察从首轮启用 `--history-mode record`，下一轮 `read` 只查不写。Mac 所选根可有独立记录，必须核对本机来源映射、设备与根身份、时间、筛选和完整性。裸 CSV、旧报告、复用清单与脱敏副本不能建立基线。全固定盘档案只适用于匹配来源、完整、新鲜且获准记录的 Windows 工作流。
+
 ## 报告入口
 
 优先使用仓库自带的第四版交互报告。`storage_analyzer.py`、`scripts/build_report.py` 和 `scripts/server.py` 都默认使用 `assets/report_v4.html`。交付正式生成的网页，禁止把示例数据、预览设备或手写替代页面混入结果。用户希望沿用旧版时，加 `--template classic` 使用保留的 `assets/report_template.html`。
@@ -73,7 +79,7 @@ description: >
 
 以下三条依赖 Windows 清单，不适用于 macOS 原生分组摘要。
 
-- **跨轮记忆（v3）。** 每轮结束必须跑 `registry.py baseline`；分析中每个 ≥20MB 目录的定性必须用 `registry.py mark` 写回；下轮从 `registry.py diff` 的增量清单开始，没跑 diff 就开始分析视为流程违规。
+- **跨轮记忆。** 默认关闭。只有已获准记录状态、本机来源匹配且全部固定盘新鲜完整时，才使用 Windows 档案。指定盘、复用、部分失败、Mac、离线导入、重渲染与分享副本一律跳过 Step 1.5。
 - **成套清理由规则引擎兜底（v3）。** 清理候选必须先跑 `rules.py` 拿成组结果，agent 只做复核定性。禁止按文件名模式手工挑文件——实战教训：手工按文件名模式挑了少数压缩包，同目录同类文件整批漏网，下一轮成了“新发现”。
 - **审查顺序由应用登记表驱动（v3）。** 每轮先跑 `apps.py build`，把「未审查应用清单」排在 TopN 之前；看完一个应用立刻 `apps.py mark` 写回。
 
@@ -129,12 +135,14 @@ python3 scripts/scan.py --out "$run_dir/storage_scan.json"
 
 **复用清单的边界（0.4.0）**：`--reuse-csv` 只跳过导出。清单超过 `--max-csv-age` 小时（默认 24）视为过期，直接拒绝；与本轮盘符不匹配（0 个文件）判该盘 `failed`；复用后 `coverage.complete=false` 且标 `reused`。要「完整覆盖」的结论就必须真扫一遍。
 
-### Step 1.5 增量审计（v3，每轮必跑，仅 Windows）
+### Step 1.5 可选的 Windows 全固定盘增量审计
 
-先问一句审计强度，再决定花多少力气：
+仅在用户允许本机历史记录、需要全盘审计且覆盖完整时使用下列步骤。第一步选择 `python storage_analyzer.py analyze --live --detail deep --history-mode record --with-json --out-dir "%TEMP%\sa-round"` 生成本轮原始分析，使用新目录，避免重复扫描。下列 `--scan` 指向该目录中的 `analysis.json`。先做 `audit plan` 与 `registry diff`，再完成复核、报告、基线和审计提交。旧档案无来源时保留原件，使用独立状态目录建立基线。
+
+按本轮覆盖与既有记录选审计强度。
 
 ```bash
-python scripts/audit.py plan --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv" --scan "%TEMP%\storage_scan.json" --out "%TEMP%\audit_plan.json"
+python scripts/audit.py plan --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv" --scan "%TEMP%\sa-round\analysis.json" --out "%TEMP%\audit_plan.json"
 ```
 
 - `light` 轻量复核：3 天内、清单变化 ≤5%、48 小时无清理、无新应用、新增大目录 ≤3、未定性 ≤20。复用已有定性结果，只查异常增长、清理后复发、清单是否变化。
@@ -150,7 +158,7 @@ python scripts/rules.py --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv" --out "%TE
 python scripts/orphan.py --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv" --min-mb 50 --out "%TEMP%\orphans.json"
 python scripts/apps.py build --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv"
 python scripts/inspector.py all --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv" --out "%TEMP%\inspect.json"
-python scripts/registry.py diff --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv"
+python scripts/registry.py diff --scan "%TEMP%\sa-round\analysis.json" --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv"
 ```
 
 - `inspector.py` 是 0.4.0 的深度分析入口：**单次遍历**五六秒钟（百万行）同时产出文件类型画像、大文件、应用画像、用户数据目录、缓存目录；`tree` / `risk` 子命令做目录下钻与子目录风险分级。只读清单，不重复递归磁盘。
@@ -158,8 +166,8 @@ python scripts/registry.py diff --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv"
 
 - **分析顺序**：未审查应用清单 > diff 增量 > orphans > rules 命中组 > 全量 TopN 兜底。
 - 每个定性目录立刻 `registry.py mark <路径> <green|yellow|red|keep> "<理由>"`；每个看完的应用立刻 `apps.py mark <key> --note "<结论>"`。
-- 首轮先 `registry.py baseline`；分析结束后再跑一次固化本轮状态。
-- **多盘 CSV 必须全传**，只传 C 盘会把 D 盘目录误标成“已删除”。macOS 指定目录清单覆盖有限，跳过这一步 Windows 增量审计。
+- 首轮标明无基线。完成审查与报告后才用本轮同一份 `--scan` 和全部 `--csv` 运行 `registry.py baseline` 和 `audit.py commit`。
+- **多盘 CSV 必须全传**，只传 C 盘不能更新全盘基线。macOS 指定目录清单覆盖有限，跳过这一步 Windows 增量审计。
 - 完整说明与输出字段见 [incremental-audit.md](references/incremental-audit.md)。
 
 ### Step 2 分析与分级
@@ -169,7 +177,7 @@ python scripts/registry.py diff --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv"
 1. **建全量目录树**：用 CSV 在内存中构建完整目录树，≥15MB 节点无阈值展开；禁止只依赖 scan.py 的 TopN。
 2. **总账核对**：CSV 总量 vs `shutil.disk_usage` 实占 vs 目录树加总，三方必须对平；差额解释不了就是漏项。
 3. **定性先看内容**：禁止凭目录名推断用途；`recordings/photos/docs` 默认视为用户数据进黄灯。
-4. **清理成套**：浏览器缓存六件套 = Cache + Code Cache + GPUCache + Service Worker + Shared Dictionary + DawnCache，漏一个就是下一轮的“新发现”。
+4. **先保护持久数据。** Cookies、登录信息、数据库及侧文件、IndexedDB、Local Storage 和 Session Storage 保留。Service Worker、CacheStorage 与 blob_storage 可能影响离线访问，禁止整树清理。单独核实 Code Cache 与 GPUCache。
 5. **清理后复扫**。Windows 重新导出 CSV。macOS 按 Step 3.5 用 `verify.py` 对比目标路径，系统卷参数用 `--drive /`。
 6. **登录态逐文件快照核对**：删前后对比 `Network\Cookies` / `Login Data` / `Web Data` / `Bookmarks`。
 7. **执行状态探测（0.4.0）**：候选清单确定后、写报告前，跑一次 `probe.py`，把「能不能动」和「该不该清」分开：
@@ -198,7 +206,7 @@ python3 scripts/probe.py --paths "<候选1>" "<候选2>" --env "$run_dir/storage
 
 ### Step 3 生成第四版交互报告
 
-在临时目录准备一份供生成器读取的分析 JSON。先运行 `registry.py diff`，生成器会读取本地历史档案并标注新发现与复发。跨机处理可用 `--no-history` 关闭。统一入口默认只写 `report.html`，后续 `--previous` 和 `report --analysis` 可直接读取第四版 HTML。只有需要手工编辑或保存来源清单时才使用 `--with-json`。
+在临时目录准备一份供生成器读取的分析 JSON。独立生成器和服务重渲染均不自动读取本机档案。需要配对时由统一入口显式传入 `--previous`。统一入口默认只写 `report.html`，后续 `--previous` 和 `report --analysis` 可直接读取第四版 HTML。只有需要手工编辑或保存来源清单时才使用 `--with-json`。
 
 **每个候选必须带证据（0.4.0）**：`size_bytes`（或 `size_estimate`）、`source`（数据源）、`confidence`（high/medium/low/unknown）、`measured_at`、`exec_status` 与 `exec_confidence`。缺字段会被 `report_model.py` 归一到 `unknown` 并计入报告里的「口径提示」，不许口头补数字。
 

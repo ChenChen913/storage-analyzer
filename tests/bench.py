@@ -26,6 +26,7 @@ import tracemalloc
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
+import usage
 import inspector  # noqa: E402
 import inventory  # noqa: E402
 import report_model  # noqa: E402
@@ -76,7 +77,7 @@ def timed(fn, *a, **kw):
     return (time.perf_counter() - t0), out
 
 
-def bench_one(rows, keep=False, timeout=600, seed=7, dirs_count=0, depth=1):
+def bench_one(rows, keep=False, timeout=600, seed=7, dirs_count=0, depth=1, deep=False):
     tmp = tempfile.mkdtemp(prefix="sa_bench_")
     csv = os.path.join(tmp, "scan_C.csv")
     gen_s, gen_b = timed(gen_csv, csv, rows, seed, dirs_count, depth)
@@ -115,6 +116,15 @@ def bench_one(rows, keep=False, timeout=600, seed=7, dirs_count=0, depth=1):
     res["complete"] = (used == 1 and n == rows == b.rows and not b.truncated
                        and not b.errors and not b.malformed)
 
+    if deep:
+        observer = usage.UsageAccumulator()
+        started = time.perf_counter()
+        inspector.summarize(inventory.iter_rows(csv), observer=observer)
+        diag = observer.finish("bench", dict(method="csv"))
+        usage.trim(diag)
+        res["deep_s"] = round(time.perf_counter() - started, 2)
+        res["complete"] &= sum(s["files"] for s in diag["scopes"]) == rows
+
     # 4) 目录下钻（构建子目录索引 + 两层下钻）
     t, idx = timed(inventory.children_index, tree)
     base = "C:\\Users\\me\\AppData\\Local"
@@ -143,6 +153,7 @@ def bench_one(rows, keep=False, timeout=600, seed=7, dirs_count=0, depth=1):
 def main():
     ap = argparse.ArgumentParser(description="性能基准")
     ap.add_argument("--rows", default="100000,1000000,3000000")
+    ap.add_argument("--deep", action="store_true", help="同时评估逐行用途聚合，不含 CLI 排重与渲染")
     ap.add_argument("--keep", action="store_true", help="保留生成的 CSV")
     ap.add_argument("--out", default="")
     ap.add_argument("--seed", type=int, default=7)
@@ -162,7 +173,7 @@ def main():
         "| 行数 | 实读最少 | 聚合最少 | CSV MiB | 读取 s | 树构建 s | 节点 | 峰值 MiB | 聚合 s | 下钻 s | 归一化 s | 状态 |",
         "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for n in sizes:
-        runs = [bench_one(n, args.keep, args.timeout, args.seed, args.dirs, args.depth)
+        runs = [bench_one(n, args.keep, args.timeout, args.seed, args.dirs, args.depth, args.deep)
                 for _ in range(args.repeat)]
         fields = ("csv_mb", "read_s", "tree_s", "tree_dirs", "tree_peak_mb",
                   "agg_s", "drill_s", "normalize_s")
@@ -170,6 +181,8 @@ def main():
         values.extend(statistics.median(r[key] for r in runs) for key in fields)
         values.append("完整" if all(r["complete"] for r in runs) else "不完整")
         lines.append("| " + " | ".join(map(str, values)) + " |")
+        if args.deep:
+            lines.append("深度聚合 %s 秒" % statistics.median(r["deep_s"] for r in runs))
     output = "\n".join(lines)
     print(output)
     if args.out:

@@ -76,6 +76,7 @@ if (html.includes('name="storage-report" content="v4"')) {
   const exported = run(`(() => {
     const marker='private-canary-435';
     const raw={...data, system:{user:marker,home:marker,volumes:[{name:marker}]},
+      observation_ref:marker,diagnostics:{versions:[{evidence:marker}],ai:[{name:marker}],migration:{plans:[{rollback:marker}]}},
       comparison:{rows:[{path:marker}]},notices:[marker],inspection:{files:[marker]},
       coverage:{roots:[{path:marker}]},scan_id:marker,summary:{overview:marker},
       ledger:{...data.ledger,coverage:{...data.ledger.coverage,errors:[marker]}},

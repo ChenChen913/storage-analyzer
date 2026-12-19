@@ -7,7 +7,7 @@
 - `analyze --scan` 的 CSV 路径相对于扫描 JSON 解析。核对现有的大小、修改时间、行数和盘符记录。`--csv` 单独导入无法证实整盘覆盖。普通全盘清单的 `--previous` 要求同一数据源、相同盘符范围、完整覆盖和递增的扫描时间，否则只展示历史决定。仅凭清单中缺少某项无法推断它已清理。
 - Mac 默认摘要使用 `coverage.scope=mac_summary`，`targets` 记录筛选条件和读取状态。指定根目录使用 `mac_roots` 与 `method=walk`。两者均为部分覆盖。后者在 `roots` 保存目录身份、读取计数和截断状态，明细的 `kind` 为 `file` 或 `directory`。仅同范围、同身份、同门槛、无读取失败或跨卷跳过且 `measured_us` 递增时，对两次都列出的同类型路径计算增减。
 - 第四版的 `redacted=true` 表示分享副本。名称和路径为临时编号，设备、备注、时间、历史及操作信息已移除。使用原始报告核对账本和跨轮对比。
-- 静态报告中 `comparison.rows` 按字节增量降序排列。再次增长表示历史样本曾大于零，上一轮实测为零，本轮又大于零。`registry` 中的 `unobserved` 表示未观测到，可能与阈值或扫描范围有关。
+- 静态报告中 `comparison.rows` 按字节增量降序排列。再次增长表示历史样本曾大于零，上一轮实测为零，本轮又大于零。`--registry` 必须带有与当前来源、卷和范围匹配的 `scope_key`，无标识的旧档案保留原件，不能套用决定。`registry` 中的 `unobserved` 表示未观测到，可能与阈值或扫描范围有关。
 
 
 `scripts/report_model.py` 负责把 Agent 写的 analysis JSON 归一成报告可用的结构。第四版 `assets/report_v4.html` 与经典版 `assets/report_template.html` 共用归一化数据。`--template` 选择显示方式，不改变分级或权限。
@@ -139,3 +139,30 @@ python scripts/build_report.py analysis.json classic.html --template classic
 | 红档算进候选 | 诱导删除不该删的东西 | 红档单列，不进 `candidate_total` |
 | 把扫描盲区写成 `permission_blocked=0` | 用户误以为全盘已读，实际有未读取区域 | 单列 `ledger.coverage`；未读取区域写「未知」，不写 0 |
 | 用 disk_used − CSV 总量当盲区字节 | hardlink、系统文件会让差额不可靠 | 只报覆盖状态与数据源，不伪造盲区字节 |
+
+
+## 可选的诊断图与本机观测
+
+顶层 `schema_version=1` 不变。`diagnostics.version=1` 且 `scan_id` 必须与顶层一致。旧报告可没有该对象。未知版本、非法分项、重复或悬空引用使增强视图降级，保留基础账本。诊断中不接受文件动作。
+
+| 字段 | 约定 |
+|---|---|
+| `scopes[]` | 每卷或每个 Mac 选定根一个 `id`。记 `volume_ref`、`mount`、`metric=logical_path`、`quality`、`aggregation_complete`、`truncated`、`measured_us`、文件数和字节数。`observed_bytes = identified_bytes + unassigned_bytes`。有分配块信息时将 `allocated_estimate_bytes` 和覆盖文件数单列 |
+| `apps[]` | `scope_id`、`app_id`、`instance_ref`、`bytes`、`files` 与互斥 `parts[]`。分项 `id`、`profile_ref`、`role`、`route`、已知小计、代表目录及其余条数和字节数。受保护分项不生成处置路径 |
+| `versions[]` 和 `ai[]` | 分别引用 `instance_ref` 和 `part_ref`。版本状态可为 protected、active、conflict、pending、rollback、obsolete_review、unconfirmed。引用未核全则保留。工具会话按组计数，正文不参与分析 |
+| `growth` | 本轮与同范围基线差值、实际观察跨度、日均和 `post_event_observations`。两轮都可比的分项才参与对账。未观测不补零 |
+| `target` 和 `migration` | 按源卷计算 `gap_bytes`。计划引用 `source_refs`，另列目标、逻辑量、预算、峰值与阻塞原因。未知用 `null`。不并入账本，也不承诺净收益 |
+
+文件长度为 0 是有效测量。负数和 ≥2⁶³ 的长度仅计入 `unknown_size_files`。字节数和计数用非负整数，净变化可带符号。诊断数值超过 JavaScript 安全整数时，使用同名字段加 `_decimal` 的十进制字符串，原数值置空。
+
+### 版本证据
+
+`analyze --scan ... --detail deep` 可接收清单中的 `version_evidence[]`。按 `install_root`、`profile`、`component`、`version`、`kind` 精确匹配，重复记录不采信。`profiles` 是逐配置档引用布尔值数组，拒读填 `null`。只有明确的 `obsolete`、`replacement`、`references_complete` 加上完整的 `running`、`launcher`、`dependency`、`pending`、`reboot`、`repair`、`rollback` 等反证检查，才能给出待复核。外部材料不能授权文件操作。
+
+### 历史与隐私
+
+每次成功的 `record` 生成随机 `observation_ref`。`coverage.measured_us` 是采集时的 UTC 微秒数。Windows 核对逐盘来源，Mac 另核对根路径、设备号、inode 与门槛。旧数据不补造身份。`STORAGE_ANALYZER_STATE` 管理分析状态。`observations.sqlite3` 只保留最近 24 个观察点、近 30 天每日末次及一个边界点，复扫锚点保留 90 天。每轮最多记录 5,000 个报告目录，应用分项在代表目录截断前计算。
+
+`origins.sqlite3` 存放在本机用户的 `StorageAnalyzer` 数据目录，Windows 位于 LocalAppData，其他平台默认位于 `~/.local/share`。测试可用 `STORAGE_ANALYZER_ORIGINS` 隔离。原生卷标识只在本机映射库中保留。移走原始 HTML 不会同时转移身份。停止记录用 `--history-mode off`，无需删除旧库。遇到锁冲突或损坏时保留原件、输出提示。`history --clear` 清除当前库的观测与关联记录，不清除审计日志、用户标记或原报告。
+
+分享副本从空对象按白名单构建，仅保留编号、分级、状态与精确统计。原始 HTML、CSV、SQLite 和可编辑 JSON 含私人信息，请勿提交或外传。

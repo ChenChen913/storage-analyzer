@@ -276,6 +276,13 @@ class GrowthTests(unittest.TestCase):
         events = {growth._norm(cache): {"ts": now - 2 * 86400,
                                         "at": "2026-12-08 10:00:00", "mode": "trash"}}
         out = growth.analyze(registry=self.reg, csvs=[], events=events, window_days=7)
+        self.assertFalse(out["regrowth_after_cleanup"])
+        self.assertEqual(out["post_event_observations"][0]["status"], "missing_rescan")
+        self.reg["dirs"][cache]["scope_key"] = "s"
+        events[growth._norm(cache)].update(event_id="a", scope_key="s", before_bytes=100 * MB,
+            taken_us=int((now - 3 * 86400) * 1e6), verified_us=int((now - 86400) * 1e6),
+            verification_status="verified_by_rescan", after_bytes=0)
+        out = growth.analyze(registry=self.reg, csvs=[], events=events)
         rg = [r for r in out["regrowth_after_cleanup"] if r["path"] == cache]
         self.assertTrue(rg, out["regrowth_after_cleanup"])
         self.assertTrue(rg[0]["is_cache"])

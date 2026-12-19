@@ -91,6 +91,7 @@ def measure_path(path, errors=None):
     except (OSError, ValueError) as e:
         info["error"] = str(e)
         return info
+    info["object_id"] = str(st.st_ino)
     if _is_link(st):
         # 链接本身：只计链接，不计目标
         info["links"] = 1
@@ -148,7 +149,7 @@ def _roots(keys):
     return {key for key in keys if keys.isdisjoint(key.parents)}
 
 
-def snapshot(paths, drive=""):
+def snapshot(paths, drive="", *, scan_id="", scope_key="", event_id=""):
     errors, items = [], {}
     for path in paths or []:
         key = _key(path)
@@ -158,7 +159,8 @@ def snapshot(paths, drive=""):
     for key, row in items.items():
         row["counted"] = key in roots
     return {
-        "taken_at": _now(), "drive": drive,
+        "scan_id": scan_id, "scope_key": scope_key, "event_id": event_id,
+        "taken_us": time.time_ns() // 1000, "taken_at": _now(), "drive": drive,
         "disk": disk_usage(drive) if drive else {},
         "items": list(items.values()),
         "total_bytes": sum(items[k]["bytes"] for k in roots),
@@ -187,7 +189,7 @@ def _baseline(items):
     return result
 
 
-def compare(before, paths=None):
+def compare(before, paths=None, *, events=None):
     """Only a complete comparison can publish positive root deltas."""
     result = {
         "verification_status": "unverified", "executed_at": "", "rescan_at": _now(),
@@ -210,6 +212,7 @@ def compare(before, paths=None):
         return fail("清理前快照存在读取错误，请重新测量")
     if not before["items"] or paths == []:
         return result
+    result.update({k: before.get(k) for k in ("scan_id", "scope_key", "taken_us")})
     result["measured_before_at"] = before.get("taken_at", "")
     try:
         baseline = _baseline(before["items"])
@@ -220,6 +223,7 @@ def compare(before, paths=None):
     if not targets:
         return result
     roots = _roots(targets)
+    actions = {_key(p): e for p, e in (events or {}).items()}
     errors = result["measure_errors"]
     released = allocated = 0
     has_alloc = True
@@ -249,7 +253,10 @@ def compare(before, paths=None):
                 has_alloc = False
             else:
                 allocated += max(0, alloc_delta)
+        event = actions.get(key, {})
         result["items"].append({
+            "event_id": event.get("event_id") or b.get("event_id") or before.get("event_id"),
+            "event_us": event.get("event_us"), "after_id": a.get("object_id"),
             "path": path, "counted": key in roots, "before_bytes": b["bytes"],
             "after_bytes": a["bytes"], "delta_bytes": delta,
             "before_allocated_bytes": b.get("allocated_bytes"),
@@ -268,6 +275,7 @@ def compare(before, paths=None):
         result["disk_free_delta_bytes"] = after["free_bytes"] - disk["free_bytes"]
     result.update(
         verification_status="verified_by_rescan", drive=drive,
+        verified_us=time.time_ns() // 1000, free_after_bytes=after.get("free_bytes"),
         actual_released_bytes=released, dir_delta_bytes=released,
         actual_released_allocated_bytes=allocated if has_alloc else None,
         disk_used_before=_fmt(disk.get("used_bytes")) if _size(disk.get("used_bytes")) else "",
@@ -295,23 +303,28 @@ def main():
     s = sub.add_parser("snapshot", help="清理前测量")
     s.add_argument("--paths", nargs="+", required=True)
     s.add_argument("--drive", default="", help="用于交叉核对的盘符，如 C:")
+    s.add_argument("--scan-id", default="")
+    s.add_argument("--scope-key", default="")
     s.add_argument("--out", default="")
 
     c = sub.add_parser("compare", help="清理后复测并生成 before_after")
+    c.add_argument("--audit-log", help="关联逐路径成功事件")
     c.add_argument("--before", required=True)
     c.add_argument("--paths", nargs="*", default=None, help="只核对这些路径（默认全部）")
     c.add_argument("--out", default="")
 
     args = ap.parse_args()
     if args.cmd == "snapshot":
-        payload = snapshot(args.paths, args.drive)
+        payload = snapshot(args.paths, args.drive, scan_id=args.scan_id, scope_key=args.scope_key)
     else:
         if not os.path.exists(args.before):
             print("找不到清理前测量文件：%s" % args.before, file=sys.stderr)
             return 2
         try:
             with open(args.before, encoding="utf-8-sig") as f:
-                payload = compare(json.load(f), args.paths)
+                import growth
+                events = growth.load_cleanup_events(args.audit_log) if args.audit_log else {}
+                payload = compare(json.load(f), args.paths, events={e["path"]: e for e in events.values()})
         except (OSError, ValueError) as exc:
             payload = compare(None)
             payload.update(verification_status="failed", note=str(exc))

@@ -3,6 +3,12 @@
 > 本文件是 SKILL.md Step 0 / Step 1 的展开说明，只在需要确认命令、排查扫描失败或优化速度时阅读。
 > 数据源横向对比见 [data-source-comparison.md](data-source-comparison.md)，Everything / WizTree 部署见 [everything-integration.md](everything-integration.md)。
 
+## 深度分析和历史边界
+
+用 `analyze --detail deep` 复用本轮文件流。Mac 摘要缺少逐文件数据，仅建议用户明确指定 `--roots`。离线清单不补读本机文件。显式 `--local-evidence` 限本机深度扫描，禁止读取会话、回滚副本、认证或源码正文。持久存储优先保留。迁移使用 `--plan-migration` 生成静态条件，多个源卷用 `--focus-volume` 指定，不执行文件操作。
+
+历史默认关闭。连续观察从首轮启用 `--history-mode record`，下一轮 `read` 只查不写。Mac 所选根可有独立记录，必须核对本机来源映射、设备与根身份、时间、筛选和完整性。裸 CSV、旧报告、复用清单与脱敏副本不能建立基线。全固定盘档案只适用于匹配来源、完整、新鲜且获准记录的 Windows 工作流。
+
 ## 目录
 
 - Step 0 确认 Python 命令

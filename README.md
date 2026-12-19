@@ -20,7 +20,21 @@ python storage_analyzer.py analyze --scan examples/round1.json --out-dir state/d
 python storage_analyzer.py analyze --scan examples/round2.json --previous state/demo1/report.html --registry examples/registry.json --out-dir state/demo2
 ```
 
-打开 `state/demo2/report.html`。Code Cache 增长 712 MiB，GPUCache 再次增长，Archive 保留了用户的历史决定。搜索 `Cache` 可看到两项，筛选小计随之变化，全量合计保持不变。样例有固定的历史日期，过期提示符合预期。重复运行请换用新的输出目录。
+打开 `state/demo2/report.html`，搜索 `Cache` 可看到两项。样例是没有本机来源记录的历史导出，报告展示当前占用，并解释为何不能求差或套用保留决定。[可信配对测试](tests/test_workflow.py) 在临时目录注入来源映射，验证 Code Cache 增长 712 MiB。重复运行请换用新的输出目录。
+
+### 深度分析与本机观察
+
+```sh
+python storage_analyzer.py analyze --scan examples/deep.json --detail deep --focus-volume C --target-free-gib 40 --plan-migration --destination D
+python storage_analyzer.py analyze --drives C --detail deep --target-free-gib 40 --focus-volume C --plan-migration --destination D
+```
+
+第一条命令仅分析合成样例。打开报告后可检查 22 GiB 的缺口、豆包的 8 GiB 构成与模型的 24 GiB 逻辑搬运量。第二条命令适用于有 D 盘的 Windows。目标是让 C 盘可用空间达到 40 GiB。省略 `--destination` 时会列出可比较的目标。存储池、峰值、写入权限或产品支持未知时，报告列出待核条件。规划不会移动文件，也不会改变清理账本。
+
+- 默认 `--detail standard`。深度模式按应用、配置档和用途展示已读文件，分别说明会话、回滚备份、数据库和缓存。只有明确开启本机深度采集的 `--local-evidence` 才额外核对有限的白名单元数据。不会读取聊天、代码和备份正文。
+- 历史默认 `off`。连续观察时在每轮本机新扫描上选择 `--history-mode record`，只读比较选 `read`。传入 `--previous` 或 `--registry` 默认进入只读模式。两份原始报告也要能核对本机来源映射。分享副本和摘要不能建立基线。
+- `python storage_analyzer.py history` 查看观测库大小，`history --clear` 清除当前状态目录的观测及关联映射，保留报告、原档案与审计日志。详见[数据契约](references/report-data-contract.md)和[本轮验证记录](references/next-validation.md)。
+
 
 ### 第四版交互报告
 
@@ -66,7 +80,7 @@ python storage_analyzer.py analyze --scan examples/round2.json --previous state/
 
 作者做这件事的直接动机：想要一个能被 Agent 直接调用、跨轮记住结论的清理工具。
 
-**与同类方案的主要差异是跨轮记忆。** 第 1 轮把每个 ≥20MB 目录的定性写进 `state/registry.json`，第 2 轮从 `registry.py diff` 的增量清单开始，而不是每次从零重看一遍。没有这一层，同一条路径会在每一轮被当成「新发现」重复分析。
+**可选的 Windows 全盘增量审计。** 获准记录且本机来源匹配时，第 1 轮把每个 ≥20MB 目录的定性写进 `state/registry.json`，第 2 轮从 `registry.py diff` 的增量清单开始，而不是每次从零重看一遍。没有这一层，同一条路径会在每一轮被当成「新发现」重复分析。
 
 0.4.0 起还多了一层「可信」：每个数字都带时间、来源、范围与可信度；「该不该清」和「现在能不能清」分成两个维度；复扫后分开展示路径减少量和卷可用空间变化。工具不该把一个估算值说得像实测值。
 
@@ -92,7 +106,7 @@ python3 storage_analyzer.py analyze --live
 
 ```sh
 run_dir=$(mktemp -d)
-python3 storage_analyzer.py analyze --roots ~/Downloads --inventory-out "$run_dir/files.csv" --out-dir "$run_dir/first"
+python3 storage_analyzer.py analyze --roots ~/Downloads --history-mode record --inventory-out "$run_dir/files.csv" --out-dir "$run_dir/first"
 python3 storage_analyzer.py analyze --roots ~/Downloads --previous "$run_dir/first/report.html" --out-dir "$run_dir/second"
 ```
 
@@ -112,23 +126,25 @@ Mac 扫描只覆盖指定位置，按大小和数量筛选。报告中的候选�
 
 ### Windows 全盘分析
 
+使用新的输出目录。以下可选流程要求允许记录状态、所有固定盘完整采集且本机来源匹配。清单须全部传入。审查和报告完成后，才用相同的 `--scan`、`--csv` 输入运行 `registry.py baseline` 和 `audit.py commit`。指定盘或部分结果跳过全盘档案。
+
 ```sh
 # 0. 环境体检（只读，几十秒）：系统版本、权限、更新/待重启、磁盘压力
 python scripts/environment.py --drives C,D --out "%TEMP%\storage_env.json"
 
 # 1. 全盘扫描，产出 JSON 与每盘一份 CSV
-python scripts/scan.py --out "%TEMP%\storage_scan.json"
+python storage_analyzer.py analyze --live --detail deep --history-mode record --with-json --out-dir "%TEMP%\sa-round"
 
 # 2. 决定审计强度，再跑增量审计（多盘要把 CSV 全传）
-python scripts/audit.py plan --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv" --scan "%TEMP%\storage_scan.json"
+python scripts/audit.py plan --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv" --scan "%TEMP%\sa-round\analysis.json"
 python scripts/rules.py  --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv" --out "%TEMP%\rules_hits.json"
 python scripts/orphan.py --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv" --min-mb 50 --out "%TEMP%\orphans.json"
 python scripts/apps.py   build --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv"
-python scripts/registry.py diff --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv"
+python scripts/registry.py diff --scan "%TEMP%\sa-round\analysis.json" --csv "%TEMP%\scan_C.csv" "%TEMP%\scan_D.csv"
 
 # 3. 探测候选，复核临时分析 JSON，生成独立网页
 python scripts/probe.py --paths "<候选目录>" --env "%TEMP%\storage_env.json" --out "%TEMP%\probe.json"
-python scripts/build_report.py "%TEMP%\storage_analysis.json" report.html --scan "%TEMP%\storage_scan.json" --env "%TEMP%\storage_env.json" --probe "%TEMP%\probe.json"
+python scripts/build_report.py "%TEMP%\sa-round\analysis.json" report.html --env "%TEMP%\storage_env.json" --probe "%TEMP%\probe.json"
 ```
 
 第 3 步可以通过 `--with-json` 在临时目录准备草稿，复核后作为 `storage_analysis.json` 传入。结构见 `scripts/build_report.py` 顶部注释与 [references/report-data-contract.md](references/report-data-contract.md)。
@@ -224,7 +240,7 @@ L3 永不删除：系统目录、用户文档/下载/桌面、应用数据库、
 | `inspector.py` | `types` / `big` / `apps` / `userdata` / `caches` / `tree` / `risk` / `denied` / `all`；`--csv`、`--path`、`--depth`、`--min-mb`、`--timeout`、`--out` |
 | `audit.py` | `plan` / `commit`；`--mode`、`--csv`、`--scan`、`--force`、`--out` |
 | `growth.py` | `--csv`、`--days`、`--min-mb`、`--registry`、`--audit-log`、`--out` |
-| `verify.py` | `snapshot` / `compare`；`--paths`、`--drive`、`--before`、`--out` |
+| `verify.py` | `snapshot` / `compare`；`--paths`、`--drive`、`--before`、`--scan-id`、`--scope-key`、`--audit-log`、`--out` |
 | `act.py` | `--report`、`--mode trash|open`、`--paths`、`--allow-root`、`--yes`（不提供 rm） |
 
 `--out` 建议始终使用。PowerShell 的 `>` 会写出带 BOM 的 UTF-8，后续 `json.load` 会直接报错。

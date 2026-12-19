@@ -150,12 +150,16 @@ class MacInventoryTests(unittest.TestCase):
         (self.root / "large.dat").unlink()
         second = self.draft()
         first["coverage"]["measured_us"] = 1
-        comp = cli.history_comparison(second, first, {})
+        self.assertFalse(cli.history_comparison(second, first, {})["comparable"])
+        proof = dict(host="local", volumes={"/": "fixture"})
+        changed = self.draft(top=2)
+        proofs = {r["scan_id"]: proof for r in (first, second, changed)}
+        comp = cli.history_comparison(second, first, {}, proofs)
         self.assertTrue(comp["comparable"])
         self.assertEqual([r["delta_bytes"] for r in comp["rows"]], [2])
-        self.assertFalse(cli.history_comparison(self.draft(top=2), first, {})["comparable"])
+        self.assertFalse(cli.history_comparison(changed, first, {}, proofs)["comparable"])
         second["coverage"]["roots"][0]["inode"] = "changed"
-        self.assertFalse(cli.history_comparison(second, first, {})["comparable"])
+        self.assertFalse(cli.history_comparison(second, first, {}, proofs)["comparable"])
 
     def test_failure_excludes_subtree_and_blocks_comparison(self):
         first = self.draft()

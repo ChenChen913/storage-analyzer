@@ -6,3 +6,12 @@ __pycache__/
 *.tmp.*
 .DS_Store
 Thumbs.db
+*.sqlite3
+*.sqlite3-*
+*.sqlite
+*.sqlite-*
+/report.html
+/analysis.json
+/manifest.json
+/scan_*.csv
+/storage_scan.json

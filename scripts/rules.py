@@ -34,7 +34,7 @@ SAFE_CACHE_BASENAMES = {
     "code cache", "gpucache", "shadercache", "grshadercache",
     "dawncache", "component_crx_cache", "extensions_crx_cache", "crashdumps",
     "imagecache", "jcef_cache", "icon-cache", "compile-cache", "cef_cache",
-    "webview2cache", "cacheddata", "cachedextensionvsixs", "cachestorage",
+    "webview2cache", "cacheddata", "cachedextensionvsixs",
     "sharedclientcache", "shared dictionary",
 }
 
@@ -69,6 +69,8 @@ def dsize_from_files(files):
 def directory_rule(path):
     """Shared name evidence for the rules engine and read-only draft."""
     base = inventory.base_of(path).lower()
+    if inventory.category_of(path)[0] in inventory.PROTECTED_ROLES:
+        return ""
     if base in ("crashdumps", "minidump"):
         return "crash_dumps"
     if base in SAFE_CACHE_BASENAMES:
@@ -114,7 +116,7 @@ def main():
     plugin_files = defaultdict(list)
     for p, sz in files:
         d = inventory.parent_of(p)
-        if PLUGIN_CACHE_RE.search(d + "\\"):
+        if PLUGIN_CACHE_RE.search(d + "\\") and inventory.category_of(d)[0] not in inventory.PROTECTED_ROLES:
             fn = inventory.base_of(p)
             if fn.endswith(".zip") or (fn.endswith("_download") and not fn.endswith(".json")):
                 if sz >= 2**20:  # 单文件 >= 1MB 才记
@@ -131,7 +133,7 @@ def main():
                 "note": "插件下载缓存：zip 与 *_download 均为安装残留，插件本体已解压至 Roaming 对应目录",
             })
 
-    # ===== 规则 2：bin 下语义化多版本目录（保留最新） =====
+    # ===== 规则 2：bin 下版本线索。保留旧字段，排序不决定当前版本 =====
     # 收集 bin 父目录 -> {版本: 大小}
     bins = defaultdict(dict)
     for d, sz in tree.items():
@@ -169,7 +171,7 @@ def main():
                 "rule": "crash_dumps",
                 "path": d,
                 "size_bytes": sz,
-                "note": "程序崩溃转储，仅用于事后排查，删除无任何影响",
+                "note": "程序崩溃转储，需先确认排障和留存需求",
             })
         elif rule == "ambiguous_dumps" and sz >= min_b:
             review_candidates.append({
@@ -179,14 +181,22 @@ def main():
                 "note": "名字只叫 dumps，可能是崩溃转储，也可能是应用数据备份，需看内容",
             })
 
-    # ===== 规则 4：缓存家族目录（具体名直接判绿，宽泛名只进待确认） =====
+    # 目录名只能作线索。子项含持久数据时，排除整棵祖先目录。
+    blocked, cache = set(), {}
+    for path, _ in files:
+        directory, _, _, category = inventory.classify_row(path, cache)
+        if directory not in blocked and category[0] in (
+                "database", "mixed", "user_data", "session", "archive", "rollback_backup"):
+            blocked.update(inventory.ancestors(directory))
     for d, sz in tree.items():
         if sz < min_b:
             continue
-        base = inventory.base_of(d).lower()
-        if base in SAFE_CACHE_BASENAMES:
+        if d in blocked:
+            continue
+        rule = directory_rule(d)
+        if rule == "cache_family":
             cache_families.append({"path": d, "size_bytes": sz})
-        elif base in BROAD_CACHE_BASENAMES:
+        elif rule == "broad_cache_name":
             review_candidates.append({
                 "rule": "broad_cache_name",
                 "path": d,

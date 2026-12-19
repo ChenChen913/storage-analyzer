@@ -402,12 +402,51 @@ def normalize_before_after(data, warnings):
     return out
 
 
+def shared_data(data):
+    """Rebuild a shared import from public counters only, preserving the original ledger totals."""
+    def count(n):
+        return n if type(n) is int and 0 <= n < 2**53 else None
+
+    def measure(row):
+        return {"value": count(row.get("value")) if isinstance(row, dict) else None}
+
+    ledger = data.get("ledger") or {}
+    cov = ledger.get("coverage") or {}
+    status = cov.get("status")
+    coverage = dict(status=status if status in ("limited", "suspect", "unknown", "reused") else "partial",
+                    complete=False, partial=True, method="脱敏副本", files_scanned=count(cov.get("files_scanned")))
+    totals = dict(coverage=coverage, pending_count=count(ledger.get("pending_count")))
+    for k in ("candidate_total", "not_recommended_total"):
+        totals[k] = measure(ledger.get(k))
+    for k, names in (("buckets", contracts.EXEC_STATUS), ("by_nature", SECTIONS)):
+        totals[k] = {name: measure((ledger.get(k) or {}).get(name)) for name in names}
+    out = dict(schema_version=1, redacted=True, system={}, ledger=totals, coverage=coverage,
+               notices=["脱敏副本保留分级、状态、精确数量和字节数。"])
+    index = 0
+    for tier in SECTIONS:
+        out[tier] = []
+        for row in data.get(tier, []):
+            index += 1
+            kind = "file" if row.get("kind") == "file" else "directory"
+            name = ("文件 " if kind == "file" else "目录 ") + str(index).zfill(3)
+            state, entry = row.get("exec_status"), row.get("ledger_status")
+            out[tier].append(dict(name=name, path="/已脱敏/" + name, kind=kind, is_estimate=True,
+                                  files=count(row.get("files")), size_bytes=count(row.get("size_bytes")),
+                                  exec_status=state if state in contracts.EXEC_STATUS else "unknown",
+                                  ledger_status=entry if entry in ("counted", "covered", "pending") else "pending"))
+    return out
+
+
 def normalize(data, scan=None, env=None, probe=None):
     """就地归一化 analysis JSON，返回 (data, warnings)。"""
     warnings = []
     data = data if isinstance(data, dict) else {}
-    if data.get("schema_version", 1) != 1:
+    if type(data.get("schema_version", 1)) is not int or data.get("schema_version", 1) != 1:
         raise ValueError("不支持的 schema_version，请保留原始报告")
+    if data.get("redacted") and (scan or env or probe):
+        raise ValueError("脱敏副本不可补充来源，请选择本机原始报告")
+    if data.get("redacted"):
+        return shared_data(data), []
     if scan:
         if scan.get("scan_id") and data.get("scan_id") and scan["scan_id"] != data["scan_id"]:
             raise ValueError("scan_id 与本轮不符，请检查扫描和分析文件")
@@ -456,6 +495,8 @@ def normalize(data, scan=None, env=None, probe=None):
     data["times"] = collect_times(data, scan, env, probe)
     data["ledger"] = build_ledger(data, warnings, data["times"], scan=scan)
     data["scan_id"] = data["times"]["scan_id"]
+    import diagnostics
+    diagnostics.normalize(data, warnings)
     data["normalized_at"] = now_str()
     return data, warnings
 

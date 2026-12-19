@@ -69,7 +69,6 @@ APP_ALIAS = {
     # 注册表 DisplayName 常带后缀与厂商前缀，需显式收敛到数据目录名
     "qoder cn ide": "qoder",
     "qoder ide": "qoder",
-    "trae solo": "trae",
     "antigravity ide": "antigravity",
 }
 
@@ -140,6 +139,11 @@ def collect_registry_apps():
                             loc = winreg.QueryValueEx(sk, "InstallLocation")[0].strip('" ')
                         except OSError:
                             loc = ""
+                        source = "registry" if loc else "icon"
+                        try:
+                            version = str(winreg.QueryValueEx(sk, "DisplayVersion")[0])
+                        except OSError:
+                            version = None
                         if not loc:
                             # 无 InstallLocation 时退回 DisplayIcon（形如 "D:\\App\\a.exe",0）
                             try:
@@ -149,7 +153,8 @@ def collect_registry_apps():
                                     loc = os.path.dirname(loc)
                             except OSError:
                                 loc = ""
-                        out.append({"name": str(name), "install_path": loc})
+                        out.append({"name": str(name), "install_path": loc, "source": source,
+                                    "version": version, "architecture": "x86" if "WOW6432Node" in path else None})
                 except OSError:
                     pass
     return out

@@ -35,7 +35,6 @@ import json
 import os
 import sys
 
-import history
 import report_model
 from report_util import json_for_script
 
@@ -66,6 +65,8 @@ def attach_inspection(data, path, sources=None):
     """Import aggregate results only. Never follow paths supplied by a report."""
     if not path:
         return
+    if data.get("redacted"):
+        raise ValueError("脱敏副本不可补充明细，请选择本机原始报告")
     report = read_json(path)
     if report.get("command") != "all" or not isinstance(report.get("result"), dict):
         raise ValueError("--inspection 需要 inspector.py all 的输出")
@@ -128,15 +129,16 @@ def main():
         data = read_json(args.src)
     except (ValueError, OSError) as exc:
         ap.error(str(exc))
-    if not args.no_history:
-        try:
-            stats = history.annotate(data, reg_path=args.registry, diff_path=args.diff)
-            print(f"增量标注: 新发现 {stats['new']} | 删后复发 {stats['resurrected']} "
-                  f"| 活跃度 {stats['activity']} | 档案命中 {stats['known']}")
-        except Exception as e:
-            print(f"增量标注跳过: {e}", file=sys.stderr)
     try:
         data = prepare_data(data, args.scan, args.env, args.probe, args.inspection)
+        if not args.no_history and (args.registry or args.diff) and not data.get("redacted"):
+            import history
+            try:
+                matched = history.annotate(data, reg_path=args.registry, diff_path=args.diff)
+            except Exception:
+                matched = None
+            if not matched:
+                data.setdefault("notices", []).append("未匹配本轮来源，已跳过档案标注")
         html = static_html(data, args.template)
     except (ValueError, OSError, TypeError) as exc:
         ap.error(str(exc))
