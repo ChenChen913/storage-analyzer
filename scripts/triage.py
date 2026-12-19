@@ -1,0 +1,278 @@
+"""Windows storage review. Names suggest investigation, never permission to delete."""
+from collections import Counter, defaultdict
+import re
+
+import inventory
+import safety
+
+MIB = 2 ** 20
+GIB = 2 ** 30
+SYSTEM = {"windows", "recovery", "system volume information", "$recycle.bin",
+          "boot", "efi", "config.msi", "windowsapps", "wpsystem"}
+SHARED = SYSTEM | {"users", "program files", "program files (x86)", "programdata",
+                   "apps", "programs", "appdata", "local", "roaming", "downloads",
+                   "bin", "common files", "temp", "desktop", "documents"}
+PROFILE_CACHE = re.compile(
+    r"^[a-z]:\\users\\[^\\]+\\appdata\\(?:local\\(?:google\\chrome|microsoft\\edge|doubao)"
+    r"\\user data\\(?:default|profile \d+)|roaming\\(?:douyin|bilibili|code))"
+    r"\\(cache|code cache|gpucache|dawncache|grshadercache|shadercache)$")
+CACHE_FILE = re.compile(
+    r"(?:(?:cache_data|no_vary_search|js|wasm|webui_js)\\)?(?:index-dir\\)?"
+    r"(?:index|the-real-index|data_[0-9]+|f_[0-9a-f]{6,}|[0-9a-f]{16}_[0-9s]+|snapshot\.baf|journal\.baj)")
+PROTECT = {"indexeddb", "database", "databases", "local storage", "session storage", "extensions",
+           "service worker", "sessions", "rollback_backup", "rollback", "backups", "xwechat_files",
+           "wechat files", "models", "wsl", "docker", ".ssh", ".git", "node_modules", "venv", ".venv"}
+PACKAGE = {"_cacache", "http-v2", "wheels", "cachedextensionvsixs", "nugetfallbackfolder",
+           "extensions_crx_cache", "component_crx_cache", "crx_cache", "d3dscache", "glcache",
+           "dxcache", "gpucache", "dawncache", "grshadercache", "shadercache", "cacheddata", "cache",
+           "caches", "code cache", "jcef_cache", "cef_cache", "crashdumps", "minidump"}
+MICRO = {"logs", "log", "temp", "tmp", "dumps", "crashpad", "crash reports"}
+UPDATE = {"updates", "updates_v2", "updater", "autoupdate", "update", "upgrade_files"}
+SENSITIVE = {"user_data", "database", "mixed", "session", "archive", "rollback_backup", "model"}
+
+
+def amount(n):
+    return f"{n / GIB:.2f} GiB" if n >= GIB else f"{n / MIB:.1f} MiB"
+
+
+class Installations:
+    """Match registered roots by longest whole prefix. Shared locations remain ambiguous."""
+    def __init__(self, records=()):
+        roots = defaultdict(dict)
+        for row in records:
+            raw = (row.get("install_path") or "").strip('" ').replace("/", "\\")
+            name = (row.get("name") or "").strip()
+            source = row.get("source")
+            if not name or source not in ("registry", "icon") or not re.fullmatch(r"[A-Za-z]:\\[^:]+", raw):
+                continue
+            path = raw.rstrip("\\")
+            parts = path.lower().split("\\")
+            if (len(parts) < 2 or parts[1] in SYSTEM or parts[-1] in SHARED or any(p in (".", "..", "") for p in parts)
+                    or (parts[1] == "users" and (len(parts) < 6 or parts[3] != "appdata"))
+                    or safety.inventory_reason(path)):
+                continue
+            # Uninstall entries can append a version to the same product name.
+            version = row.get("version")
+            if version and name.endswith(" " + str(version)):
+                name = name[:-len(str(version))].rstrip()
+            roots[path.lower()][name] = (name, path, "安装登记" if source == "registry" else "程序图标目录")
+        self.roots = {k: next(iter(v.values())) if len(v) == 1 else None for k, v in roots.items()}
+        self.drives = {p[:2] for p in self.roots}
+
+    def lookup(self, path):
+        key = path.replace("/", "\\").lower()
+        if key[:2] not in self.drives:
+            return None
+        while len(key) > 2:
+            if key in self.roots:
+                return self.roots[key]
+            key = key.rpartition("\\")[0]
+        return None
+
+
+class Review:
+    """Collect file evidence during the normal inventory pass, without opening any file."""
+    def __init__(self):
+        self.checked = {}
+        self.profiles = defaultdict(Counter)
+        self.unsafe = set()
+        self.files = Counter()
+        self.root_files = {}
+
+    def add(self, path, size, directory, category):
+        if len(directory) == 2 and size >= 100 * MIB:
+            self.root_files[path] = size
+        if directory not in self.checked:
+            parts = directory.lower().split("\\")
+            root = None
+            if len(parts) > 2 and parts[1] not in SYSTEM:
+                for i, part in enumerate(parts[2:], 2):
+                    if part in PROTECT:
+                        break
+                    if part in PACKAGE or part in MICRO or part in UPDATE or part.endswith("-updater"):
+                        root = "\\".join(directory.split("\\")[:i+1])
+                        break
+            self.checked[directory] = root
+        root = self.checked[directory]
+        if not root:
+            return
+        self.files[root] += 1
+        self.profiles[root][category[0]] += size
+        if root not in self.unsafe:
+            rel = path[len(root)+1:].lower()
+            if category[0] in SENSITIVE or not CACHE_FILE.fullmatch(rel):
+                self.unsafe.add(root)
+
+
+def _rank(sizes, roots):
+    return sorted(roots, key=lambda p: (-sizes[p], p.lower()))
+
+
+def _member(parts, selected):
+    return any(parts[:n] in selected for n in range(1, len(parts)+1))
+
+
+def _advice(role, base):
+    if role == "cache":
+        return "已核对缓存位置和全部清单文件的相对路径。", "退出相关应用。优先用内置功能清理缓存。保留账号、历史和站点数据。", "首次打开可能需要重新下载资源。"
+    if role == "update":
+        return "安装或更新暂存目录，尚未证明是过期副本。", "对照已安装版本和包版本。确认更新已结束。只在存在可用副本时处理重复下载。", "可能中断安装或回退。"
+    if role == "logs":
+        return "日志、转储或临时工作区可能仍有写入。", "先保存工作并退出应用。保留近期排障记录。使用应用设置或系统临时文件工具逐项复核。", "可能含恢复文件或进行中的任务。"
+    if role == "review":
+        return "缓存或下载目录，未能证明所有内容均可重建。", "先确认应用和缓存用途。核对离线内容及登录信息。仅使用应用的存储管理选项。", "目录可能包含持久数据。"
+    if role == "archive":
+        return "用户资料或导出作品，归档价值需本人确认。", "先核对源文件和最新版本。将已完成资料复制到空间足够的目标。验证备份可读后再考虑移除原件。", "可能是唯一副本。"
+    if role == "install":
+        return "与安装登记或程序目录匹配，包含运行依赖。", "核对使用频率和依赖，备份设置后通过系统应用管理卸载或迁移。", "手删目录可能损坏软件。"
+    if base in ("wsl", "docker", "models", "ms-playwright"):
+        return "虚拟磁盘、模型或运行环境。", "用对应工具确认引用和导出备份，再通过应用提供的方式迁移。", "可能影响本地环境和模型。"
+    return "应用资料、项目、会话或受保护目录。", "保留原件，先在应用中核实用途、备份和迁移选项。", "无法证明可重新生成。"
+
+
+def summarize(data, sizes, evidence, installations, unknown=()):
+    """Rank disjoint operating targets separately from the per-volume accounting."""
+    coverage = data["coverage"]
+    inconsistent = any(coverage.get(k) for k in ("duplicates", "malformed", "unknown_size_files",
+                                                  "size_conflicts", "suspect", "reused", "partial"))
+    options = []
+    ranks, volumes, breakdown = [], [], defaultdict(list)
+    times = {v["drive"][:2].lower(): v.get("data_captured_at") for v in coverage.get("drives_detail", [])}
+    drive_roots = sorted(d for d in sizes if re.fullmatch(r"[A-Za-z]:", d))
+    children = defaultdict(list)
+    unknown = set(unknown)
+    for path, n in sizes.items():
+        if ((n < 8 * MIB and path not in evidence.files) or n <= 0
+                or path in unknown or not re.match(r"^[A-Za-z]:\\", path)):
+            continue
+        parts = path.lower().split("\\")
+        base = parts[-1]
+        if len(parts) == 2:
+            children[parts[0]].append(path)
+        if n >= 200 * MIB and (
+            len(parts) == 4 and parts[1] == "users" and base != "appdata"
+            or len(parts) == 6 and parts[1] == "users" and parts[3] == "appdata"
+            or len(parts) == 3 and parts[1] in ("programdata", "program files", "program files (x86)", "windows")
+            or len(parts) == 3 and parts[1] not in SYSTEM | SHARED
+        ):
+            breakdown[parts[0]].append(path)
+        if parts[1] in SYSTEM or len(parts) < 2 or any(x in parts for x in (".git", "$recycle.bin")):
+            continue
+        role = None
+        app, _ = inventory.owner(path)
+        reg = installations.roots.get(path.lower())
+        if path in evidence.files:
+            if (PROFILE_CACHE.fullmatch(path.lower()) and path not in evidence.unsafe and not inconsistent
+                    and not safety.inventory_reason(path) and not any(x in ("", ".", "..") for x in parts)):
+                role = "cache"
+            elif base in UPDATE or base.endswith("-updater") or base in ("extensions_crx_cache", "crx_cache"):
+                role = "update"
+            elif base in MICRO:
+                role = "logs"
+            else:
+                role = "review"
+            if (any(p in PROTECT for p in parts[:-1]) or safety.inventory_reason(path)
+                    or "\\appdata\\" not in path.lower() and base in MICRO | {"cache", "caches"}
+                    or any(r in SENSITIVE for r in evidence.profiles[path])):
+                role = "protected"
+        elif n >= 250 * MIB:
+            if (len(parts) == 4 and parts[1] == "users" and base in ("downloads", "desktop", "videos")
+                    or parts[-2:] == [".codex", "visualizations"]):
+                role = "archive"
+            elif reg:
+                role = "install"
+            elif base in PROTECT or (len(parts) == 4 and parts[1] == "users" and base.startswith(".")):
+                role = "protected"
+            elif len(parts) == 6 and parts[1] == "users" and parts[3] == "appdata":
+                role = "protected"
+            elif len(parts) == 3 and parts[1] in ("program files", "program files (x86)"):
+                role = "install"
+        if not role or role == "protected" and n < 100 * MIB:
+            continue
+        priority = ["cache", "update", "logs", "review", "archive", "install", "protected"].index(role)
+        options.append((priority, -n, path, role, reg[0] if reg else app))
+    # Select action leaves before bulky containers. Do not count a parent in a different tier.
+    chosen, parents = set(), set()
+    limits = Counter()
+    substantial = {p[:2].lower() for _, neg, p, _, _ in options if -neg >= 8 * MIB}
+    for _, neg, path, role, app in sorted(options):
+        parts = tuple(path.lower().split("\\"))
+        if parts[0] in substantial and -neg < 8 * MIB:
+            continue
+        tier = "green" if role == "cache" else "red" if role in ("install", "protected") else "yellow"
+        key = (parts[0], tier)
+        if limits[key] >= {"green": 40, "red": 24, "yellow": 30}[tier]:
+            continue
+        if parts in parents or _member(parts, chosen):
+            continue
+        chosen.add(parts)
+        parents.update(parts[:i] for i in range(1, len(parts)))
+        limits[key] += 1
+        base = inventory.base_of(path)
+        why, action, risk = _advice(role, base.lower())
+        label = f"{app} · {base}" if app and app.lower() != base.lower() else base
+        row = dict(path=path, name=label, kind="directory", size_bytes=-neg, role=role,
+                   source="本轮清单按路径汇总", scan_id=data["scan_id"],
+                   measured_at=times.get(parts[0]) or data["scan_finished_at"], is_estimate=True,
+                   confidence="medium", content_profile=why, risk=risk)
+        if path in evidence.files:
+            row.update(files=evidence.files[path], content_profile=f"{evidence.files[path]:,} 个文件。{why}")
+        if tier == "green":
+            row.update(recommended_action=action, auto_reclaim="使用后会再次生成。")
+        elif tier == "yellow":
+            row.update(why_manual=why, disposal=action)
+        else:
+            row.update(why_keep=why, indirect_release=action)
+        data[tier].append(row)
+    for drive in drive_roots:
+        v = next((v for v in data["system"].get("volumes", []) if v["mount"][:2].lower() == drive.lower()), {})
+        top = _rank(sizes, children[drive.lower()])
+        summary = dict(mount=drive, observed_bytes=sizes[drive], used_bytes=v.get("used_bytes"),
+                       free_bytes=v.get("free_bytes"), groups=[], locations=[], system=[])
+        for p in top[:12]:
+            summary["groups"].append(dict(path=p, bytes=sizes[p]))
+        for p in top:
+            if inventory.base_of(p).lower() in SYSTEM and sizes[p] >= 100 * MIB:
+                summary["system"].append(dict(path=p, bytes=sizes[p]))
+            if inventory.base_of(p).lower() in SYSTEM or sizes[p] >= GIB:
+                ranks.append(dict(path=p, bytes=sizes[p], note="系统管理，请勿手删" if p.lower().split("\\")[1] in SYSTEM else "一级目录合计"))
+        for p in _rank(sizes, breakdown[drive.lower()])[:40]:
+            summary["locations"].append(dict(path=p, bytes=sizes[p]))
+        for p, n in evidence.root_files.items():
+            if p[:2].lower() == drive.lower() and p.lower().endswith(".sys"):
+                summary["system"].append(dict(path=p, bytes=n))
+        volumes.append(summary)
+    ranks.extend(dict(path=p, bytes=n, note="卷根目录大文件，系统文件请勿手删") for p,n in evidence.root_files.items())
+    data["top5"] = sorted(ranks, key=lambda r: -r["bytes"])[:80]
+    data["storage_review"] = {"volumes": volumes, "matched_installations": sum(
+        bool(installations.roots.get(p.lower())) for p in sizes if p[:2].lower() in installations.drives),
+        "considered": len(options), "listed": len(chosen)}
+    data["summary"] = dict(
+        overview=[f"按用途筛选 {len(options):,} 个目录，分级展示 {len(chosen)} 个互不包含的重点目录。"
+                  "仅依据路径和文件元数据分析，未授予删除权限。"],
+        priority=["先检查缓存与过期更新下载，再核对可归档的作品。应用、模型及用户资料请在对应工具中管理。"],
+        long_term=["目录逻辑量受硬链接、压缩和索引覆盖影响。卷已用量与清单之差无法直接推算垃圾大小。"])
+
+
+def describe(data, scan, ephemeral):
+    report = data["storage_review"]
+    notes = data["notices"]
+    artifacts = scan.get("temp_artifacts", {}).get("files", [])
+    if artifacts:
+        report["inventory_bytes"] = sum(i["size_kb"] for i in artifacts) * 1024
+        report["temporary"] = ephemeral
+        status = "仅本次分析期间使用" if ephemeral else "仍保留供复核"
+        notes.append(f"本次清单约 {amount(report['inventory_bytes'])}，{status}。卷余量采自导出完成时。")
+    for detail in data["coverage"].get("drives_detail", []):
+        for fail in detail.get("fallbacks", []):
+            notes.append(f"{detail['drive'][:2]} {fail['source']} {fail['reason']}，改用 {detail.get('source') or '其他来源失败'}。")
+    if report["matched_installations"]:
+        data["summary"]["overview"].append(
+            f"安装登记有 {report['matched_installations']} 个目录与本轮清单吻合。"
+            "程序目录与用户资料分开统计，未归属应用的文件仍纳入总量。")
+    for vol in report["volumes"]:
+        lead = vol["locations"][:3]
+        if lead:
+            data["summary"]["overview"].append(
+                vol["mount"] + " 大目录包括 " + "、".join(
+                    inventory.base_of(r["path"]) + " " + amount(r["bytes"]) for r in lead) + "。")

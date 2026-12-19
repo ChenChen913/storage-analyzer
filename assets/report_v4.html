@@ -169,6 +169,16 @@ tfoot td:first-child{width:auto;text-align:left}
 tfoot b{font:600 13px var(--num);color:var(--sub)}
 .empty{padding:30px 0;text-align:center;color:var(--muted)}
 .facts{padding:22px 27px;margin-top:var(--g)}
+#pressure .volumes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,390px),1fr));gap:24px;margin:18px 0}
+#pressure article{min-width:0}
+#pressure article h3{margin:0 0 6px;font-size:15px}
+#pressure summary{cursor:pointer;font-size:13px;font-weight:600;margin-top:10px;color:var(--accent)}
+#pressure .location{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 16px;font-size:13px;margin:10px 0}
+#pressure .location span{overflow-wrap:anywhere}
+#pressure .location b{font-weight:550;font-variant-numeric:tabular-nums}
+#pressure .location i{grid-column:1/-1;height:4px;background:var(--faint);border-radius:4px;overflow:hidden}
+#pressure .location i:after{content:"";display:block;width:var(--part);background:var(--accent);height:100%}
+#pressure .note{line-height:1.65;font-size:13px;color:var(--muted)}
 .facts>.pair{width:100%;min-height:32px}
 .facts-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin:23px 0 18px}
 .facts-grid>div{border-left:2px solid var(--line);padding-left:14px}
@@ -801,6 +811,7 @@ header>.wrap,main.wrap{container-type:inline-size}
     <p class="note">仅汇总本轮复扫范围。移入回收站会减少原路径占用，卷可用空间还受其他写入影响。</p>
   </section>
   <section id="zones" aria-label="清理建议，点击分区筛选目录"></section>
+  <section id="pressure" class="card facts" aria-label="磁盘空间去向" hidden></section>
   <section class="card" id="directories">
     <div class="pair tabletop">
       <div class="row filterTitle">
@@ -1127,7 +1138,7 @@ function applyVolume(index,initial=false){
   $('growth').disabled=!historyRows.length;
   $('growth').title=historyRows.length?'按两轮差值排列':'缺少可比的历史数据';
   renderChart(historyRows.length&&(initial||mode==='growth')?'growth':'size');
-  appQuery="";chosen.clear();renderOverview();renderList();renderInsights();
+  appQuery="";chosen.clear();renderOverview();renderLocations();renderList();renderInsights();
   $('tips').hidden=index!==-1||!$('tips').innerHTML;
   if(!initial)updateNav();
 }
@@ -1752,6 +1763,38 @@ function scopedApps(diag){
   const ids=new Set(list(diag?.scopes).filter(inScope).map(s=>s.id));
   return list(diag?.apps).filter(a=>ids.has(a.scope_id));
 }
+function renderLocations(){
+  const panel=$('pressure');
+  panel.hidden=true;panel.innerHTML='';
+  if(data.redacted)return;
+  const rows=list(data.storage_review?.volumes).filter(v=>v&&
+    (activeVolume===-1||volumes[activeVolume]?.key===mountKey(v.mount)));
+  if(!rows.length)return;
+  panel.hidden=false;
+  panel.innerHTML='<h2>磁盘空间去向</h2><div class="volumes">'+rows.map(v=>{
+    const change=data.comparison?.comparable&&list(data.comparison.volumes).find(t=>t?.mount===v.mount);
+    const samples=list(change?.samples);
+    const trend=samples.length?'<p class="note">可用空间较上次 '+signed(change.free_delta_bytes)+
+      '，较 '+esc(samples[0]?.at)+' '+signed(change.window_delta_bytes)+'（近 30 天内 '+(samples.length+1)+' 次观测）</p>':'';
+    const lines=values=>{
+      const good=list(values).filter(x=>x&&known(x.bytes)&&x.bytes>=0).slice(0,40);
+      const max=Math.max(1,...good.map(x=>x.bytes));
+      return good.map(x=>'<div class="location"><span>'+esc(x.path)+'</span><b>'+fmt(x.bytes)+
+        '</b><i aria-hidden="true" style="--part:'+Math.min(100,x.bytes/max*100)+'%"></i></div>').join('');
+    };
+    const places=list(v.locations);
+    const direct=v.direct;
+    const check=direct?'<p class="note">文件系统直读 '+fmt(direct.observed_bytes)+
+      ' · 拒绝访问 '+esc(direct.denied)+' 次 · 跳过 '+esc(direct.links_skipped)+' 个链接或重解析点</p>':'';
+    const diff=known(v.used_bytes)&&known(v.observed_bytes)?
+      '<p class="note">卷已用减清单逻辑量 '+signed(v.used_bytes-v.observed_bytes)+'</p>':'';
+    const expand=(title,values)=>list(values).length?'<details><summary>'+title+'</summary>'+lines(values)+'</details>':'';
+    return '<article><h3>'+esc(v.mount)+'　可用 '+fmt(v.free_bytes)+'</h3>'+
+      '<p class="note">卷已用 '+fmt(v.used_bytes)+' · 清单逻辑量 '+fmt(v.observed_bytes)+'</p>'+diff+check+trend+
+      lines(places.slice(0,4))+expand('更多大目录',places.slice(4))+expand('一级目录合计',v.groups)+
+      expand('系统管理的空间，请勿手删',v.system)+'</article>';
+  }).join('')+'</div><p class="note">各列表分别按路径统计，父子目录不能相加。硬链接、压缩和索引遗漏会影响逻辑量与卷已用空间的差值。</p>';
+}
 function renderOverview(){
   const d=diagData(),block=$('diagnostic'),facts=[],messages=[];
   block.hidden=true;block.innerHTML='';block.onclick=null;
@@ -1956,7 +1999,7 @@ function renderInsights(which='',offset=0){
   add('old','长期未使用',scan.stale_files?.files||scan.stale_files,fileName,fileInfo,'时间信息仅供参考，归档文件仍可能有用。',true);
   add('duplicates','重复线索',scan.duplicates?.groups||scan.duplicates,v=>v.name||fileName(list(v.files)[0]||v),
     v=>list(v.files||v.paths).map(f=>f?.path||f).join(' · '),'同名或同大小不能证明内容相同，请核验文件和硬链接。');
-  add('top','原报告排行',data.top5,fileName,v=>[v.path,v.note].filter(Boolean).join(' · '),'原始报告的排行，口径可能与目录明细不同。',true);
+  add('top',data.storage_review?'一级目录和大文件':'原报告排行',data.top5,fileName,v=>[v.path,v.note].filter(Boolean).join(' · '),'此处只说明空间去向，目录大小不代表可以释放的空间。',true);
   $('insightNav').hidden=!groups.length;
   if(!groups.length){$('insights').hidden=true;$('insights').innerHTML='';return}
   const current=groups.find(g=>g.id===which)||groups[0];

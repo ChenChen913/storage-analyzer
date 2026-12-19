@@ -11,6 +11,20 @@ Windows / macOS 存储分析工具和 AI Agent Skill。扫描只读，默认生�
 
 [性能基准](docs_bench.md) · [验证记录](references/validation.md) · [改进规格](SPEC.md) · Python 标准库
 
+## Windows 全盘排查
+
+在仓库根目录运行。报告只读，独立清单随本次命令结束自动回收，最终网页保存在本地。
+
+```powershell
+python storage_analyzer.py analyze --live --detail deep --local-evidence --check-status --reconcile --progress --ephemeral
+```
+
+- 在用户要求启动本机 Everything 时加 `--start-everything`。已在运行的实例直接复用。连接失败会记录原因，按顺序尝试 WizTree 和目录遍历。索引计数只能校验导出，无法证明没有排除项。
+- `--local-evidence` 使用安装登记和限定元数据匹配自定义路径。`--check-status` 只读抽查占用。分级目录彼此不重叠，绿灯没有自动删除权限。黄灯显示待核实的目录总量。
+- `--reconcile` 额外直读各盘目录，可能耗时数分钟。网页分开列出卷用量、清单逻辑量和直读量。权限、硬链接、压缩、时间差和文件系统元数据都会影响这些数字。
+- C 盘紧张时可加 `--scratch-dir D:\Temp`，目标须已存在。若需保留 CSV 或使用 `--with-json`，省略 `--ephemeral`。进度和预计剩余时间按阶段打印到标准错误流。
+- 历史默认关闭。要观测变化，首轮加 `--history-mode record`，下次在同样的扫描选项上加 `--incremental --history-mode read`，或将 `read` 换成 `record` 继续积累。本轮始终重新计量。只有本机、卷、来源、筛选和策略都一致，才跳过大小未变的非绿灯项的占用探测。网页列出最近 30 天内可比较的余量变化。
+
 ## 两分钟体验
 
 在仓库根目录运行下面两条命令。输入是虚构的 X 盘清单，不会扫描你的硬盘，也不会连接模型。

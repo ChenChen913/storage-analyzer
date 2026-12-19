@@ -31,6 +31,16 @@ description: >
 
 优先使用仓库自带的第四版交互报告。`storage_analyzer.py`、`scripts/build_report.py` 和 `scripts/server.py` 都默认使用 `assets/report_v4.html`。交付正式生成的网页，禁止把示例数据、预览设备或手写替代页面混入结果。用户希望沿用旧版时，加 `--template classic` 使用保留的 `assets/report_template.html`。
 
+## Windows 实机入口
+
+全盘排查优先用 `python storage_analyzer.py analyze --live --detail deep --local-evidence --check-status --progress`。需要独立检查遗漏时加 `--reconcile`，在“磁盘空间去向”比较卷已用、清单逻辑量和直读量。核对系统管理区域、直读拒绝访问次数和各卷清单行数。登录信息、会话、回退副本、运行环境和安装目录不得按缓存清理。新的自动分级只供复核，没有处置授权。
+
+用户要求启动 Everything 时加 `--start-everything`，只在 IPC 失联时尝试启动同目录主程序，不安装服务或修改配置。失败时说明退出码、原因与实际使用的数据源。
+
+系统盘紧张时用 `--scratch-dir` 指向空闲较多的现有目录。只需要最终单网页、不需要复用 CSV 时可用 `--ephemeral`，命令退出时释放它自己新建的临时工作区。该模式不清理既有临时文件，不与 `--with-json` 混用。需复用的清单仍按 Step 5 收尾。
+
+用户启用历史后，首轮 `--history-mode record`，后续 `--incremental --history-mode read` 或 `record`。每轮重新计量，仅跳过大小未变的非绿灯目录的占用复核，跳过项状态未知。没有可信基线时完整复核，绝不从旧 HTML 的两个余量值推算清理效果。
+
 ## 只读草稿入口
 
 可用 `python storage_analyzer.py analyze --scan 扫描.json` 读取本轮 JSON 及关联清单，或用 `--csv` 导入已有清单。Windows 可指定 `--drives C,D`。可选 `--previous`、`--registry`、`--probe` 分别传入上一轮分析、历史档案和本轮探测。生成的黄灯草稿只用于复核，未授予处置权限。补充用途、依据与建议后用 `python storage_analyzer.py report --analysis 分析.json` 重新渲染。扫描范围或时间不可比时不得推断清理成功。

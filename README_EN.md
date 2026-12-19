@@ -11,6 +11,18 @@ A storage analyzer and AI agent Skill for Windows and macOS. Scans are read-only
 
 [Benchmarks](docs_bench.md) · [Validation](references/validation.md) · Python standard library
 
+## Windows drive review
+
+```powershell
+python storage_analyzer.py analyze --live --detail deep --local-evidence --check-status --reconcile --progress --ephemeral
+```
+
+The offline report separates volume usage, indexed logical size and a second directory walk. Registry paths help identify custom installations. The review lists disjoint directories and grants no deletion rights. The optional walk skips reparse points and may take several minutes. Progress estimates apply to the current phase.
+
+Use `--start-everything` to allow launching the adjacent Everything app when IPC is unavailable. Use `--scratch-dir D:\Temp` to place the inventory under an existing directory. Omit `--ephemeral` to keep CSVs for reuse or request `--with-json`.
+
+History is off by default. To compare runs use `--history-mode record` first, then `--incremental --history-mode read` with the same scope and source. Incremental review always measures fresh sizes, skips unchanged non-green status checks and never reuses an earlier lock state. Compatible observations include free space changes within the last 30 days.
+
 ## Try two sample scans
 
 Run these commands in the repository root. They use a fictional drive and require neither a live scan nor an AI model.

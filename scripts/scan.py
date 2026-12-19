@@ -320,44 +320,85 @@ def _csv_rows(path):
         return 0
 
 
-def es_export_csv(es, drive, out_csv, timeout=1200):
-    """Everything 导出某盘全部文件清单（路径+大小）。让 es 自己写文件，规避
-    PowerShell 重定向 UTF-16 与命令行超长问题。
+def _es_error(stage, rc):
+    reason = {8: "找不到 IPC 窗口，确认 Everything 已启动且实例名匹配",
+              6: "不支持的命令行参数，请核对 es.exe 版本",
+              5: "查询失败，请核对 Everything 版本和通信权限"}
+    return f"{stage}失败（退出码 {rc}），" + reason.get(rc, "请检查索引状态和输出目录")
 
-    导出前后各跑一次同一查询：先取 -get-result-count，再导出并核对行数。
-    索引过期、排除项或 IPC 半失败时，文件可能"非空但严重不全"；只看返回码
-    会把这种结果当成功，后续总账永远对不平。行数不足 98% 即判失败并删掉
-    半成品，交给下一个数据源。"""
-    query = [es, "-path", drive, "/a-d",
-             "-full-path-and-name", "-size", "-no-digit-grouping"]
-    expected = None
+
+def _es_run(args, timeout):
+    return _sp.run(args, capture_output=True, text=True, errors="replace",
+                   timeout=timeout, creationflags=getattr(_sp, "CREATE_NO_WINDOW", 0))
+
+
+def everything_ready(es, start=False, wait=30):
+    """Only an explicit request may launch the adjacent GUI. Never install a service."""
+    launched = False
     try:
-        r = _sp.run(query + ["-get-result-count"],
-                    capture_output=True, text=True, timeout=timeout)
-        if r.returncode == 0:
-            lines = [x.strip() for x in r.stdout.splitlines() if x.strip()]
-            if lines:
-                try:
-                    expected = int(lines[-1].replace(",", ""))
-                except ValueError:
-                    expected = None
-        r = _sp.run(query + ["-export-csv", out_csv, "-no-header"],
-                    capture_output=True, text=True, timeout=timeout)
-        if (r.returncode != 0 or not os.path.exists(out_csv)
-                or os.path.getsize(out_csv) == 0):
-            return {"ok": False, "expected": expected, "actual": 0,
-                    "error": "es.exe 导出失败或输出为空"}
-        actual = _csv_rows(out_csv)
-        if expected and actual < expected * 0.98:
-            try:
-                os.remove(out_csv)
-            except OSError:
-                pass
-            return {"ok": False, "expected": expected, "actual": actual,
-                    "error": "导出行数 %d 明显少于索引计数 %d" % (actual, expected)}
-        return {"ok": True, "expected": expected, "actual": actual, "error": ""}
-    except Exception as e:
-        return {"ok": False, "expected": expected, "actual": 0, "error": str(e)}
+        deadline = time.monotonic() + wait
+        while True:
+            proc = _es_run([es, "-get-everything-version"], 30)
+            version = proc.stdout.strip()
+            if proc.returncode == 0 and re.fullmatch(r"\d+(?:\.\d+){1,4}", version):
+                return dict(ok=True, started=launched, version=version)
+            if proc.returncode != 8 or not start:
+                return dict(ok=False, started=launched, error=_es_error("Everything 通信", proc.returncode))
+            if not launched:
+                exe = os.path.join(os.path.dirname(os.path.abspath(es)), "Everything.exe")
+                if not os.path.isfile(exe):
+                    return dict(ok=False, started=False, error="es.exe 同目录没有 Everything.exe，未启动")
+                _sp.Popen([exe, "-startup"], stdin=_sp.DEVNULL, stdout=_sp.DEVNULL, stderr=_sp.DEVNULL,
+                          creationflags=getattr(_sp, "CREATE_NO_WINDOW", 0))
+                launched = True
+            if time.monotonic() >= deadline:
+                return dict(ok=False, started=True, error="启动后等待 IPC 超时，请检查实例或授权提示")
+            time.sleep(.5)
+    except (OSError, _sp.TimeoutExpired) as exc:
+        return dict(ok=False, started=launched, error=f"Everything 启动或通信失败（{type(exc).__name__}）")
+
+
+def es_export_csv(es, drive, out_csv, timeout=1200):
+    """Validate both the index count and a fresh export before publishing its filename."""
+    query = [es, "-timeout", "30000", "-path", drive, "/a-d",
+             "-full-path-and-name", "-size", "-size-format", "1", "-no-digit-grouping"]
+    expected, actual = None, 0
+
+    def failure(message):
+        return dict(ok=False, expected=expected, actual=actual, error=message)
+
+    try:
+        result = _es_run(query + ["-get-result-count"], min(timeout, 90))
+        if result.returncode:
+            return failure(_es_error("索引计数", result.returncode))
+        count = result.stdout.strip().replace(",", "")
+        if not count.isdecimal():
+            return failure("无法解析索引计数")
+        expected = int(count)
+        if not expected:
+            return failure("索引计数为零，请检查卷是否在索引中或仍在建库")
+        available = shutil.disk_usage(os.path.dirname(os.path.abspath(out_csv))).free
+        if available < expected * 32:
+            return failure("清单目录空间不足，建议使用 --scratch-dir 选择空闲空间较大的磁盘")
+        # Never accept a stale file after a failed IPC call. Keep the previous CSV intact.
+        with _tf.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(out_csv)), prefix="sa-es-") as tmp:
+            export = os.path.join(tmp, "files.csv")
+            result = _es_run(query + ["-export-csv", export, "-no-header"], timeout)
+            if result.returncode:
+                return failure(_es_error("导出", result.returncode))
+            actual = _csv_rows(export)
+            if not actual or abs(actual - expected) > expected * .02:
+                return failure(f"导出 {actual:,} 行与索引计数 {expected:,} 不符")
+            with open(export, encoding="utf-8-sig", newline="") as handle:
+                first = next(csv.reader(handle), [])
+            if len(first) != 2 or not first[0].lower().startswith(drive.lower()) or not first[1].isdecimal():
+                return failure("导出列或盘符不符，需完整路径与字节数")
+            os.replace(export, out_csv)
+        return dict(ok=True, expected=expected, actual=actual, error="")
+    except _sp.TimeoutExpired:
+        return failure("索引查询或导出超时")
+    except (OSError, ValueError, csv.Error) as exc:
+        return failure(f"写入或解析导出文件失败（{type(exc).__name__}）")
 
 
 # ---- WizTree 探测（Everything 之外的第二数据源）----
@@ -605,49 +646,81 @@ def combined_pass(csv_path, drive, min_dir_mb=10, big_mb=100,
 
 
 # ---- Everything 不可用时的回退：os.scandir 全盘遍历（写同样格式 CSV）----
-def walk_export_csv(drive, out_csv):
-    """无 Everything 时保证全盘覆盖。慢（350 万文件约 30-90 分钟），
-    大磁盘强烈建议装 Everything。跳过 reparse point（junction / 符号链接）与无权限
-    目录，并统计拒绝数量，不再静默吞掉权限错误。
+def walk_files(drive, stats):
+    """Metadata only. Keep walking past unreadable directories, never traverse junctions."""
+    stack = [drive]
+    stats.update(files=0, denied=0, links_skipped=0, errors=[], failures=0)
 
-    注意：Windows 上 junction 对 is_symlink() 返回 False，只判 symlink 会跟着
-    junction 递归——不仅虚增体积，遇到环还会一直转。必须看 st_file_attributes。"""
-    stats = {"files": 0, "denied": 0, "links_skipped": 0, "errors": []}
-    FILE_ATTRIBUTE_REPARSE_POINT = 0x400
-
-    def note(msg):
+    def note(exc):
+        stats["failures"] += 1
+        if isinstance(exc, PermissionError):
+            stats["denied"] += 1
         if len(stats["errors"]) < 20:
-            stats["errors"].append(msg)
+            stats["errors"].append(str(exc))
 
+    while stack:
+        path = stack.pop()
+        try:
+            current = os.lstat(path)
+            if stat.S_ISLNK(current.st_mode) or getattr(current, "st_file_attributes", 0) & 0x400:
+                stats["links_skipped"] += 1
+                continue
+            with os.scandir(path) as entries:
+                for item in entries:
+                    try:
+                        st = item.stat(follow_symlinks=False)
+                        if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400:
+                            stats["links_skipped"] += 1
+                        elif stat.S_ISDIR(st.st_mode):
+                            stack.append(item.path)
+                        elif stat.S_ISREG(st.st_mode):
+                            stats["files"] += 1
+                            yield item.path, st
+                    except OSError as exc:
+                        note(exc)
+        except OSError as exc:
+            note(exc)
+
+
+def walk_export_csv(drive, out_csv):
+    stats = {}
     with open(out_csv, "w", encoding="utf-8") as f:
-        def visit(d):
-            try:
-                with os.scandir(d) as it:
-                    for e in it:
-                        try:
-                            st = e.stat(follow_symlinks=False)
-                            if getattr(st, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT \
-                                    or e.is_symlink():
-                                stats["links_skipped"] += 1
-                                continue
-                            if e.is_file(follow_symlinks=False):
-                                f.write('"%s",%d\n' % (e.path.replace('"', '""'),
-                                                       st.st_size))
-                                stats["files"] += 1
-                            elif e.is_dir(follow_symlinks=False):
-                                visit(e.path)
-                        except PermissionError:
-                            stats["denied"] += 1
-                            note("权限拒绝：%s" % e.path)
-                        except OSError as ex:
-                            note("%s：%s" % (e.path, ex))
-            except PermissionError:
-                stats["denied"] += 1
-                note("权限拒绝：%s" % d)
-            except OSError as ex:
-                note("%s：%s" % (d, ex))
-        visit(drive)
+        for path, st in walk_files(drive, stats):
+            f.write('"%s",%d\n' % (path.replace('"', '""'), st.st_size))
     return stats
+
+
+def direct_totals(drive, progress=None):
+    """Independent snapshot. Sampling hard links and compression does not measure freeable bytes."""
+    import verify
+    stats, linked = {}, set()
+    started = time.monotonic()
+    logical = allocated = duplicate = checked = skipped = 0
+    for path, st in walk_files(drive, stats):
+        logical += st.st_size
+        if st.st_size >= 2**20 and not (getattr(st, "st_file_attributes", 0) & 0x1000):
+            try:
+                current = os.stat(path, follow_symlinks=False)
+                if (verify._is_link(current) or not stat.S_ISREG(current.st_mode)
+                        or current.st_size != st.st_size):
+                    skipped += 1
+                    continue
+                identity = current.st_dev, current.st_ino
+                if current.st_nlink > 1 and current.st_ino:
+                    if identity in linked:
+                        duplicate += current.st_size
+                    linked.add(identity)
+                allocated += verify._allocated_bytes(path, current)
+                checked += current.st_size
+            except OSError:
+                skipped += 1
+        if progress and stats["files"] % 250000 == 0:
+            progress(f"[直读 {drive}] 已核对 {stats['files']:,} 个文件")
+    return dict(files=stats["files"], denied=stats["denied"], errors=stats["failures"],
+                links_skipped=stats["links_skipped"], observed_bytes=logical,
+                large_checked_bytes=checked, large_allocated_estimate=allocated, large_unread=skipped,
+                large_hardlink_bytes=duplicate, seconds=round(time.monotonic()-started, 1),
+                finished_at=time.strftime("%Y-%m-%d %H:%M:%S"))
 
 
 def list_drives_windows():
@@ -790,7 +863,12 @@ def scan_windows(opts):
                 "wiztree_admin": bool(opts.get("wiztree_admin"))}
     used = set()
     reused_drives = []
-    for drive in drives:
+    started = time.monotonic()
+    for index, drive in enumerate(drives):
+        if opts.get("progress"):
+            estimate = (time.monotonic() - started) * (len(drives) - index) / index if index else None
+            eta = f"预计导出阶段还需 {estimate:.0f} 秒" if estimate is not None else "正在估时"
+            print(f"[扫描 {index+1}/{len(drives)}] {drive} {eta}", file=sys.stderr, flush=True)
         csv_path = os.path.join(tmpdir, "scan_%s.csv" % drive[0])
         detail = {"drive": drive, "source": None, "files": 0, "reused": False,
                   "denied": None, "status": "ok", "fallbacks": [], "errors": []}
@@ -823,14 +901,18 @@ def scan_windows(opts):
                         if source == "everything":
                             print(msg + "：请安装 Everything，或设置 PATH", file=sys.stderr)
                         continue
-                    info = es_export_csv(es, drive, csv_path)
+                    if "everything" not in coverage:
+                        coverage["everything"] = everything_ready(es, opts.get("start_everything", False))
+                    ready = coverage["everything"]
+                    info = es_export_csv(es, drive, csv_path) if ready["ok"] else ready
                     if info["ok"]:
                         picked = "everything"
                         detail["expected"] = info.get("expected")
+                        detail["exported_rows"] = info["actual"]
                         break
                     reason = info.get("error") or "导出失败"
                     # ES 存在但 Everything 没运行时，es.exe 会报 Error 8（IPC window not found）
-                    print("Everything %s（常见原因：Everything 未启动），%s 盘"
+                    print("Everything %s，%s 盘"
                           % (reason, drive), file=sys.stderr)
                     detail["fallbacks"].append({"source": "everything", "reason": reason})
                 elif src == "wiztree":
@@ -882,15 +964,22 @@ def scan_windows(opts):
                 coverage["partial"] = True
                 coverage["caveats"].append(
                     "%s WizTree 普通权限导出，受保护目录可能漏计" % drive)
-        res = combined_pass(csv_path, drive, min_dir_mb=min_dir_mb, big_mb=big_mb,
-                            cache_mb=cache_mb, updater_mb=updater_mb,
-                            ver_mb=ver_mb, top=top)
+        if opts.get("inventory_only") and detail.get("exported_rows"):
+            # The live analyzer validates every CSV row, builds the tree and classifies in one pass.
+            res = {"count": detail["exported_rows"]}
+        else:
+            res = combined_pass(csv_path, drive, min_dir_mb=min_dir_mb, big_mb=big_mb,
+                                cache_mb=cache_mb, updater_mb=updater_mb,
+                                ver_mb=ver_mb, top=top)
+        if opts.get("progress"):
+            print(f"[{drive} {detail['source']}] {res['count']:,} 个文件，清单 {os.path.getsize(csv_path)/2**20:.1f} MiB",
+                  file=sys.stderr, flush=True)
         detail["files"] = res["count"]
-        coverage["files_scanned"] += res["count"]
+        coverage["files_scanned"] += detail.get("exported_rows", res["count"])
         ident = inventory.csv_identity(csv_path)
         if ident:
             detail.setdefault("csv", ident)
-            detail["csv"]["rows"] = res["count"]
+            detail["csv"]["rows"] = detail.get("exported_rows", res["count"])
         if not detail.get("reused"):
             detail["data_captured_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
         elif res["count"] == 0:
@@ -909,6 +998,8 @@ def scan_windows(opts):
                              for x in detail["fallbacks"])
             coverage["fallback_reasons"].append("%s %s" % (drive, pairs))
         coverage["drives_detail"].append(detail)
+        if opts.get("inventory_only"):
+            continue
         g = groups.setdefault("drive_" + drive[0], {})
         g["root_depth2"] = res["dir2"]
         g["root_depth3"] = res["dir3"]
@@ -958,6 +1049,12 @@ def scan_windows(opts):
     if "wiztree" in used and not opts.get("wiztree_admin"):
         print("提示：WizTree 以普通权限导出，WindowsApps 等受保护目录可能漏计；"
               "需要完整覆盖请在提权终端加 --wiztree-admin 重扫。", file=sys.stderr)
+
+    if opts.get("inventory_only"):
+        artifacts = collect_temp_artifacts(tmpdir, drives)
+        if opts.get("progress"):
+            print(f"[清单] {artifacts['total_h']} · {tmpdir}", file=sys.stderr, flush=True)
+        return system_info_windows(), groups, coverage, artifacts
 
     # 回收站（各盘）：合并大小
     recycle_items = []
@@ -1119,6 +1216,10 @@ def main():
     ap = argparse.ArgumentParser(
         description="Read-only Windows storage scanner (Everything / WizTree / walk)")
     ap.add_argument("--drives", default="", help="comma list e.g. C,D (default: all fixed drives)")
+    ap.add_argument("--start-everything", action="store_true", help="仅当 IPC 未就绪时启动同目录 Everything.exe")
+    ap.add_argument("--progress", action="store_true", help="在标准错误流显示进度")
+    ap.add_argument("--scratch-dir", help="在该目录下创建独立的清单工作区")
+    ap.add_argument("--inventory-only", action="store_true", help="清单交给分析入口统一聚合")
     ap.add_argument("--source", choices=("auto", "everything", "wiztree", "walk"),
                     default="auto",
                     help="data source; auto = Everything -> WizTree -> walk")
@@ -1145,7 +1246,16 @@ def main():
             "top": args.top, "tmpdir": None, "reuse_csv": args.reuse_csv,
             "max_csv_age_hours": args.max_csv_age_hours,
             "wiztree_admin": args.wiztree_admin}
+    if args.scratch_dir:
+        if args.reuse_csv:
+            ap.error("--scratch-dir 使用独立新目录，不能复用旧清单")
+        if not os.path.isdir(args.scratch_dir):
+            ap.error("--scratch-dir 需要已存在的可写目录")
+        opts["tmpdir"] = _tf.mkdtemp(prefix="sa-scan-", dir=args.scratch_dir)
+    opts.update(start_everything=args.start_everything, progress=args.progress, inventory_only=args.inventory_only)
     if args.drives.strip():
+        if not re.fullmatch(r"[A-Za-z](,[A-Za-z])*", args.drives):
+            ap.error("--drives 需要逗号分隔的盘符")
         opts["drives"] = [d.strip() + ":\\" for d in args.drives.split(",") if d.strip()]
     # 同一份 scan_<盘>.csv 同时被两个扫描写会互相截断；用状态目录的跨进程锁串行化。
     try:

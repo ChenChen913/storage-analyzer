@@ -362,7 +362,9 @@ APP_MARKERS = [
     ("Trae", ["\\trae\\", "\\trae-cn\\"]),
     ("JetBrains", ["\\jetbrains\\"]),
     ("Docker", ["\\.docker\\", "\\docker\\"]),
-    ("npm", ["\\npm-cache\\", "\\.npm\\"]),
+    ("npm", ["\\npm-cache\\", "\\.npm\\", "\\npm\\node_modules\\"]),
+    ("Python", ["\\python\\"]),
+    ("Hermes", ["\\hermes\\"]),
     ("pnpm", ["\\pnpm\\", "\\.pnpm-store\\", "\\pnpm-cache\\"]),
     ("pip", ["\\pip\\cache\\", "\\.cache\\pip\\"]),
     ("Gradle", ["\\.gradle\\"]),
@@ -442,8 +444,14 @@ def owner(path):
     low = path.lower().replace("/", "\\")
     home = _HOME_ROOT.match(low)
     root = _APP_ROOT.match(low)
-    if home and home[1] in (".claude", ".codex", ".ollama"):
-        return home[1][1:].title(), home.end(1)
+    if "\\xwechat_files" in low:
+        chat = re.match(r"^[a-z]:\\(?:[^\\]+\\){0,3}xwechat_files(?=\\|$)", low)
+        if chat:
+            return "WeChat", chat.end()
+    if home and home[1] in (".claude", ".codex", ".ollama", ".workbuddy", ".workbuddy-ai", ".vscode"):
+        product = {".workbuddy": "WorkBuddy", ".workbuddy-ai": "WorkBuddy",
+                   ".vscode": "VSCode"}.get(home[1], home[1][1:].title())
+        return product, home.end(1)
     if root:
         product = root[1].removesuffix(".app")
         if product in _APP_NAMES:
@@ -497,6 +505,10 @@ def file_category(name, fallback):
 
 def directory_category(path, app, end):
     low = _with_sep(path.lower().replace("/", "\\"))
+    if app == "WeChat" and "\\xwechat_files\\" in low:
+        return "user_data", "微信用户资料", "high"
+    if app == "Ollama" and "\\updates_v2\\" in low:
+        return "update_residue", "更新暂存目录", "medium"
     if app in ("Codex", "Claude", "Ollama", "WorkBuddy", "Playwright"):
         import ai_profiles
         role = ai_profiles.match(app, low[end:].strip("\\").split("\\"))
@@ -517,12 +529,21 @@ def category_of(path):
     return file_category(base_of(path).lower(), directory_category(path, *owner(path)))
 
 
-def classify_row(path, cache):
+def classify_row(path, cache, installations=None):
     directory = parent_of(path)
     info = cache.get(directory)
     if info is None:
         app, end = owner(directory)
-        info = cache[directory] = (app, directory[:end], directory_category(directory, app, end))
+        match = installations.lookup(directory) if installations else None
+        if match and (not app or len(match[1]) > end):
+            app, root, source = match
+            category = directory_category(directory, app, len(root))
+            if category[0] in ("other", "install"):
+                category = ("install", source, "medium")
+            info = app, root, category
+        else:
+            info = app, directory[:end], directory_category(directory, app, end)
+        cache[directory] = info
     app, root, coarse = info
     name = path[len(directory)+1:].lower()
     category = file_category(name, coarse)
@@ -541,8 +562,9 @@ def app_profile(rows, min_bytes=0, limit=40, *, inspector=None, observer=None):
     """
     apps = {}
     cache = {}
+    installations = getattr(observer, "installations", None)
     for p, sz in rows:
-        d, name, root, category = classify_row(p, cache)
+        d, name, root, category = classify_row(p, cache, installations)
         if inspector is not None:
             inspector.add(p, sz, category)
         if observer is not None:

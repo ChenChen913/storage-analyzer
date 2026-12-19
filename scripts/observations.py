@@ -110,6 +110,10 @@ def compact(data):
     report = {k: data[k] for k in ("scan_id", "scan_finished_at", "coverage", "observation_ref") if k in data}
     device = data.get("system", {}).get("device") or {}
     report["system"] = {"device": {k: device.get(k) for k in ("model", "platform")}}
+    report["system"]["volumes"] = [
+        {k: v.get(k) for k in ("mount", "total_bytes", "free_bytes")}
+        for v in data.get("system", {}).get("volumes", []) if isinstance(v, dict)
+    ]
     internal = [contracts.path_key(str(p.absolute().parent)) for p in paths()]
 
     def trackable(row):
@@ -125,6 +129,37 @@ def compact(data):
         ]
         left -= len(report[tier])
     return report
+
+
+def volume_changes(data, proof):
+    """Only use committed runs for the same machine, volumes, source and policy."""
+    key = scope_key(data, proof)
+    now = data["coverage"]["measured_us"]
+    current = {scope.volume_key(v["mount"]): v for v in data["system"].get("volumes", []) if v.get("mount")}
+    series = {m: [] for m in current}
+    with connection() as db:
+        if db is None:
+            return []
+        for ts, raw in db.execute(
+            "SELECT captured_us,payload FROM runs WHERE scope_key=? AND status='ok' "
+            "AND captured_us BETWEEN ? AND ? ORDER BY captured_us", (key, now - 30 * DAY, now - 1)
+        ):
+            prior = json.loads(raw)
+            for v in prior["system"].get("volumes", []):
+                if not v.get("mount"):
+                    continue
+                m = scope.volume_key(v["mount"])
+                if m in current and v.get("total_bytes") == current[m].get("total_bytes"):
+                    free = v.get("free_bytes")
+                    if type(free) is int and free >= 0:
+                        series[m].append(dict(at=prior.get("scan_finished_at", ""), free_bytes=free))
+    rows = []
+    for mount, samples in series.items():
+        free = current[mount].get("free_bytes")
+        if samples and type(free) is int and free >= 0:
+            rows.append(dict(mount=mount, samples=samples, free_delta_bytes=free-samples[-1]["free_bytes"],
+                             window_delta_bytes=free-samples[0]["free_bytes"]))
+    return rows
 
 
 def sample_rows(data):

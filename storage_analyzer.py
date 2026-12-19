@@ -1,5 +1,6 @@
 """Read-only entry point. No server, cleanup command or model is started."""
 import argparse
+import tempfile
 from datetime import datetime
 import json
 import os
@@ -9,6 +10,7 @@ import subprocess
 import sqlite3
 import ntpath
 from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
 import sys
 import uuid
 
@@ -30,6 +32,7 @@ import usage
 import device_info
 import growth
 import migration
+import triage
 import time
 
 TIME = "%Y-%m-%d %H:%M:%S"
@@ -79,7 +82,8 @@ def validate(data):
                 raise ValueError(f"{key}.scan_id 与本轮不符，请使用同一轮数据")
 
 
-def live_scan(drives, roots=None, inventory_out=None, top=None, min_mb=None, *, deep=False, evidence=False):
+def live_scan(drives, roots=None, inventory_out=None, top=None, min_mb=None, *, deep=False, evidence=False,
+              start_everything=False, scratch_dir=None, show_progress=False):
     cmd = [sys.executable, str(SCRIPTS / "scan.py")]
     if drives is not None:
         if sys.platform != "win32" or not re.fullmatch(r"[a-zA-Z](,[a-zA-Z])*", drives):
@@ -96,10 +100,19 @@ def live_scan(drives, roots=None, inventory_out=None, top=None, min_mb=None, *, 
         for flag, value in (("--inventory-out", inventory_out), ("--top", top), ("--min-mb", min_mb)):
             if value is not None:
                 cmd.extend([flag, str(value)])
-    proc = subprocess.run(cmd, capture_output=True, encoding="utf-8",
+    if sys.platform == "win32" and deep:
+        cmd.append("--inventory-only")
+    if start_everything:
+        cmd.append("--start-everything")
+    if scratch_dir:
+        cmd.extend(("--scratch-dir", str(scratch_dir)))
+    if show_progress and sys.platform == "win32":
+        cmd.append("--progress")
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=None if show_progress else subprocess.PIPE,
+                          encoding="utf-8",
                           env=dict(os.environ, PYTHONIOENCODING="utf-8"))
     if proc.returncode:
-        raise ValueError(proc.stderr.strip() or "扫描失败")
+        raise ValueError((proc.stderr or "").strip() or "扫描失败")
     scan = json.loads(proc.stdout)
     if scan.get("error"):
         raise ValueError(scan["message"])
@@ -116,6 +129,9 @@ def checked_rows(entries, base, coverage, warnings, direct, sources, observer=No
 def _checked(entries, base, coverage, warnings, direct, sources, observer, db):
     seen = set()
     total = 0
+    started = time.monotonic()
+    log = getattr(observer, "progress", None)
+    expected = sum(d.get("rows", 0) for d in entries if isinstance(d, dict) and type(d.get("rows")) is int)
     for i, desc in enumerate(entries):
         key = f"file_inventory.csv[{i}]"
         if not isinstance(desc, dict) or not desc.get("path"):
@@ -142,6 +158,11 @@ def _checked(entries, base, coverage, warnings, direct, sources, observer, db):
             if status == "malformed":
                 continue
             rows += 1
+            if log and rows % 250000 == 0:
+                done = total + rows
+                eta = (time.monotonic() - started) * max(0, expected - done) / done
+                detail = f" / {expected:,}，聚合约余 {eta:.0f} 秒" if expected else ""
+                log(f"[分析 {drive}] 已核对 {done:,}{detail}")
             posix = filename.startswith("/") and not filename.startswith("//")
             if not posix and not ntpath.isabs(filename):
                 raise ValueError(f"{key} 请使用完整文件路径")
@@ -162,7 +183,7 @@ def _checked(entries, base, coverage, warnings, direct, sources, observer, db):
                 coverage.setdefault("_unknown_dirs", set()).update(inventory.ancestors(directory))
                 if observer:
                     observer.known = False
-                    observer.add(filename, 0, *inventory.classify_row(filename, {}))
+                    observer.add(filename, 0, *inventory.classify_row(filename, {}, getattr(observer, "installations", None)))
                     observer.known = True
                 continue
             if not directory:
@@ -230,7 +251,7 @@ def scan_groups(groups):
     return sizes
 
 
-def draft(scan, base, warnings, *, deep=False, evidence=False, local=False):
+def draft(scan, base, warnings, *, deep=False, evidence=False, local=False, review=False, log=None):
     for field in ("coverage", "file_inventory", "groups"):
         if field in scan and not isinstance(scan[field], dict):
             raise ValueError(f"{field} 应为对象，请检查扫描文件")
@@ -271,13 +292,20 @@ def draft(scan, base, warnings, *, deep=False, evidence=False, local=False):
         if deep:
             mounts = [v["mount"] for v in (scan.get("system") or {}).get("volumes", []) if v.get("mount")]
             observer = usage.UsageAccumulator(evidence, mounts, local=local)
+            observer.progress = log
+            if review:
+                observer.review = triage.Review()
+                observer.installations = triage.Installations()
             if isinstance(scan.get("version_evidence"), list):
                 observer.version_facts = usage.versions.indexed_facts(scan["version_evidence"])
             if evidence and sys.platform == "win32":
                 try:
                     import apps
+                    records = apps.collect_registry_apps()
+                    if review:
+                        observer.installations = triage.Installations(records)
                     observer.installed = {contracts.path_key(app["install_path"]): app.get("version")
-                                          for app in apps.collect_registry_apps()
+                                          for app in records
                                           if app.get("install_path") and app.get("source") == "registry"}
                 except Exception:
                     warnings.append("安装信息读取失败，请在应用内核对版本")
@@ -323,6 +351,15 @@ def draft(scan, base, warnings, *, deep=False, evidence=False, local=False):
         except Exception:
             diagnostics = None
             warnings.append("用途分析未完成，请核对清单后重试深度分析")
+    if review and observer is not None and not observer.failed and diagnostics:
+        coverage["rule_set"] = "windows-review-1"
+        data = dict(schema_version=1, generated_at=report_model.now_str(), scan_id=scan_id,
+                    scan_started_at=scan.get("scan_started_at", ""), scan_finished_at=when,
+                    system=scan.get("system") or {}, scan_seconds=scan.get("scan_seconds"),
+                    coverage=coverage, green=[], yellow=[], red=[], notices=[],
+                    diagnostics=diagnostics, inspection=inspection, inspection_time=report_model.now_str())
+        triage.summarize(data, sizes, observer.review, observer.installations, unknown_dirs)
+        return data, sources
     rows = []
     # Keep rule hits as well as the largest other leaf directories.
     parents = {inventory.parent_of(p) for p in sizes}
@@ -420,6 +457,7 @@ def prepare_history(data, args, warnings, mode, native):
             diag["growth"] = dict(status=comparison["status"], reasons=comparison["reasons"], rows=[])
             if comparison["comparable"]:
                 proof = proofs[data["scan_id"]]
+                comparison["volumes"] = observations.volume_changes(data, proof)
                 events = growth.load_cleanup_events(str(observations.paths()[0].parent / "audit.jsonl")) if native else {}
                 if native and args.post_check:
                     ba = report_model.normalize_before_after(dict(before_after=read_object(args.post_check)), warnings)
@@ -439,8 +477,39 @@ def prepare_history(data, args, warnings, mode, native):
     return checks
 
 
+def probe_review(data, incremental, log):
+    """Only refresh states from the live inventory. Never copy an earlier availability."""
+    import environment
+    import probe
+
+    comparison = data.get("comparison") or {}
+    skip = set()
+    if incremental and comparison.get("comparable"):
+        skip = {row["path"] for row in comparison["rows"] if row.get("delta_bytes") == 0}
+    tiers = {row["path"]: tier for tier in report_model.SECTIONS for row in data[tier]
+             if tier == "green" or row["path"] not in skip}
+    skipped = sum(len(data[t]) for t in report_model.SECTIONS) - len(tiers)
+    log(f"[探测] 检查 {len(tiers)} 项，跳过 {skipped} 项")
+    env = environment.snapshot(drives=data["coverage"]["drives"])
+    assessments = probe.assess_many(list(tiers), nature_map=tiers, env=env, max_files=96,
+                                    max_depth=3, do_write_probe=False)
+    if incremental:
+        data["incremental"] = dict(comparable=bool(comparison.get("comparable")),
+                                   checked=len(assessments), skipped=skipped)
+        data["notices"].append(
+            f"增量复核保留本轮全盘计量，新探测 {len(assessments)} 项。"
+            f"{skipped} 项非绿灯目录大小未变，未沿用旧占用状态。" if comparison.get("comparable")
+            else "缺少同范围的有效观测，本轮对全部入选目录重新探测。")
+    return env, dict(scan_id=data["scan_id"], assessed_at=report_model.now_str(), assessments=assessments)
+
+
+def progress(message):
+    print(message, file=sys.stderr, flush=True)
+
+
 def run(args):
     warnings, sources, checks = [], [], []
+    log = progress if getattr(args, "progress", False) else lambda message: None
     if args.command == "history":
         if args.clear:
             observations.clear()
@@ -462,7 +531,16 @@ def run(args):
         data = read_analysis(args.analysis)
         validate(data)
     else:
-        deep = args.detail == "deep" or args.plan_migration or bool(args.focus_volume or args.target_free_gib is not None)
+        if (args.start_everything or args.scratch_dir or args.check_status or args.incremental or args.ephemeral
+                or args.reconcile) and (
+                not live or sys.platform != "win32"):
+            raise ValueError("Everything、临时工作区和状态探测选项仅支持 Windows 本机扫描")
+        if args.incremental and mode == "off":
+            raise ValueError("--incremental 需要 --history-mode read 或 record")
+        if (args.check_status or args.incremental) and args.probe:
+            raise ValueError("本轮实时探测不能与外部 --probe 混用")
+        deep = (args.detail == "deep" or args.check_status or args.incremental or args.plan_migration
+                or args.reconcile or bool(args.focus_volume or args.target_free_gib is not None))
         if args.local_evidence and (not live or args.detail != "deep"):
             raise ValueError("--local-evidence 需要本机新鲜扫描和 --detail deep")
         if args.post_check and mode != "record":
@@ -482,7 +560,8 @@ def run(args):
             base = Path(args.scan).resolve().parent
         else:
             scan = live_scan(args.drives, args.roots, args.inventory_out, args.top, args.min_mb,
-                             deep=deep, evidence=args.local_evidence)
+                             deep=deep, evidence=args.local_evidence, start_everything=args.start_everything,
+                             scratch_dir=args.scratch_dir, show_progress=args.progress)
         if not all(isinstance(scan.get(k, {}), dict) for k in ("system", "coverage", "file_inventory")):
             raise ValueError("扫描 system、coverage 和 file_inventory 应为对象")
         context = dict(live=live, deep=deep, all_fixed=live and not args.drives and not args.roots)
@@ -491,8 +570,22 @@ def run(args):
         caps = scope.capabilities(scan, context)
         if args.local_evidence and not caps["evidence"]:
             warnings.append("本轮范围或质量不足，未补充安装信息")
-        data, sources = draft(scan, base, warnings, deep=deep,
-                              evidence=args.local_evidence and caps["evidence"], local=live)
+        log("[分析] 核对文件、归属和重复路径")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            tasks = {}
+            if args.reconcile:
+                import scan as scanner
+                tasks = {d[:2]: pool.submit(scanner.direct_totals, d, log)
+                         for d in scan["coverage"]["drives"] if re.fullmatch(r"[A-Z]:\\", d)}
+                log("[直读] 校验各卷目录，跳过重解析点")
+            data, sources = draft(scan, base, warnings, deep=deep,
+                                  evidence=args.local_evidence and caps["evidence"], local=live,
+                                  review=deep and live and sys.platform == "win32", log=log if args.progress else None)
+            for volume in data.get("storage_review", {}).get("volumes", []):
+                if volume["mount"] in tasks:
+                    volume["direct"] = tasks[volume["mount"]].result()
+        if data.get("storage_review"):
+            triage.describe(data, scan, args.ephemeral)
         caps = scope.capabilities(dict(scan, coverage=data["coverage"]), context)
         if mode == "record" and not caps["record"]:
             if data["coverage"].get("reused") or not caps["deep"]:
@@ -524,10 +617,14 @@ def run(args):
         checks = prepare_history(data, args, warnings, mode, native)
     if args.command == "analyze" and mode != "record":
         data["history_mode"] = mode
+    env = None
     probe = read_object(args.probe) if args.probe else None
+    if live and (args.check_status or args.incremental) and data.get("storage_review"):
+        env, probe = probe_review(data, args.incremental, log)
     if probe is None and not (data.get("times") or {}).get("probe_assessed_at"):
         warnings.append("未提供探测，缺少证据的执行状态显示未知")
-    data, notes = report_model.normalize(data, probe=probe)
+    log("[报告] 核对分级、历史与空间合计")
+    data, notes = report_model.normalize(data, env=env, probe=probe)
     warnings.extend(notes)
     data["notices"] = list(dict.fromkeys(data.get("notices", []) + warnings))
     default = Path(os.environ.get("STORAGE_ANALYZER_STATE") or "state") / "reports" / uuid.uuid4().hex[:12]
@@ -560,6 +657,7 @@ def run(args):
         })
     for warning in data["notices"]:
         print(warning, file=sys.stderr)
+    log("[完成] 已写入本机 HTML 报告")
     print(files["report.html"])
 
 
@@ -580,6 +678,13 @@ def main():
                          help="仅当 CSV 来自本机时，采集当前设备与存储卷信息")
     analyze.add_argument("--detail", choices=("standard", "deep"), default="standard")
     analyze.add_argument("--local-evidence", action="store_true", help="限本机深度采集，读取白名单元数据")
+    analyze.add_argument("--progress", action="store_true", help="分阶段进度和预计剩余时间")
+    analyze.add_argument("--start-everything", action="store_true", help="无 IPC 时尝试启动 Everything")
+    analyze.add_argument("--check-status", action="store_true", help="对本机重点目录只读探测占用")
+    analyze.add_argument("--reconcile", action="store_true", help="直读各卷文件元数据，独立对账并记录拒绝访问次数")
+    analyze.add_argument("--incremental", action="store_true", help="同范围全量计量，仅重查新增、变更和绿灯项")
+    analyze.add_argument("--scratch-dir", help="在指定目录下创建独立的扫描清单工作区")
+    analyze.add_argument("--ephemeral", action="store_true", help="仅在分析期间保留本次独立工作区的清单")
     analyze.add_argument("--post-check", help="与上轮原始记录匹配的 verify compare JSON")
     analyze.add_argument("--focus-volume")
     analyze.add_argument("--target-free-gib")
@@ -609,7 +714,14 @@ def main():
                 parser.error("请指定 --live、--roots、--drives、--csv 或 --scan")
             if not args.roots and any(x is not None for x in (args.inventory_out, args.min_mb, args.top)):
                 parser.error("--inventory-out、--top、--min-mb 需要指定 --roots")
-        run(args)
+        if getattr(args, "ephemeral", False):
+            if args.with_json or args.csv or args.scan or sys.platform != "win32":
+                parser.error("--ephemeral 仅用于 Windows 本机单网页分析，保留来源清单时请省略")
+            with tempfile.TemporaryDirectory(dir=args.scratch_dir, prefix="sa-live-") as folder:
+                args.scratch_dir = folder
+                run(args)
+        else:
+            run(args)
     except (AttributeError, KeyError, IndexError):
         parser.error("输入字段格式有误，请检查扫描文件和清单")
     except (OSError, ValueError, TypeError, sqlite3.Error, subprocess.CalledProcessError) as exc:

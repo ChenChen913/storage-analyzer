@@ -58,6 +58,8 @@ class UsageAccumulator:
         self.versions = Counter()
         self.failed = False
         self.installed = {}
+        self.installations = None
+        self.review = None
         self.version_facts = {}
         self.active_profiles = set()
         self.bundle_info = {}
@@ -118,6 +120,8 @@ class UsageAccumulator:
         return unit, rel, profile, session, protected, internal
 
     def add(self, path, size, d, name, root, category):
+        if self.review is not None and self.known:
+            self.review.add(path, size, d, category)
         if self.failed:
             return
         try:
@@ -281,7 +285,8 @@ class UsageAccumulator:
                 app[k] += group[k]
             dirs = group["dirs"]
             representatives = (
-                dirs.most_common(50) if role not in ("session", "archive", "rollback_backup") else []
+                dirs.most_common(5 if self.review else 50)
+                if role not in ("session", "archive", "rollback_backup") else []
             )
             ref = profiles.setdefault((instance, profile), "f%d" % (len(profiles) + 1))
             part = dict(
