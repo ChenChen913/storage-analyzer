@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import storage_analyzer as cli
 import diagnostics
+import everything
 import inventory
 import observations
 import scan
@@ -122,6 +123,34 @@ def reply(rc=0, output=""):
 
 
 class SourceTests(unittest.TestCase):
+    def test_emoji_and_unknown_size_recovered_from_metadata(self):
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td)
+            a = folder / "\U0001F4DA"
+            b = folder / "\U0001F4D3"
+            a.mkdir()
+            b.mkdir()
+            (a / "page.png").write_bytes(b"abc")
+            (b / "page.png").write_bytes(b"xyz0")
+            (folder / "small").write_bytes(b"z")
+            drive = td + os.sep
+            export = folder / "raw.csv"
+            export.write_text(f'"{drive}\ufffd\ufffd\\page.png",3\n"{drive}small",18446744073709551615\n',
+                              encoding="utf8")
+            n, fixes = everything.inspect_export(export, drive)
+            self.assertEqual((n, fixes), (2, {"names": 1, "sizes": 1}))
+            self.assertEqual(list(inventory.iter_rows(export)), [(str(a / "page.png"), 3),
+                                                                (str(folder / "small"), 1)])
+
+    def test_ambiguous_or_traversing_paths_fail_closed(self):
+        with tempfile.TemporaryDirectory() as td:
+            drive = td + os.sep
+            for emoji in ("\U0001F4DA", "\U0001F4D3"):
+                (Path(td) / emoji).write_bytes(b"x")
+            for path in ("\ufffd\ufffd", "..\\x", "missing", "x:y"):
+                with self.assertRaises(ValueError):
+                    everything.recover(drive + path, 1, drive, {})
+
     def test_direct_walk_reports_logical_and_large_files(self):
         with tempfile.TemporaryDirectory() as td:
             file = Path(td) / "one"

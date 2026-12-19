@@ -176,6 +176,7 @@ tfoot b{font:600 13px var(--num);color:var(--sub)}
 #pressure .location{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 16px;font-size:13px;margin:10px 0}
 #pressure .location span{overflow-wrap:anywhere}
 #pressure .location b{font-weight:550;font-variant-numeric:tabular-nums}
+#pressure .location small{grid-column:1/-1;color:var(--muted);line-height:1.6}
 #pressure .location i{grid-column:1/-1;height:4px;background:var(--faint);border-radius:4px;overflow:hidden}
 #pressure .location i:after{content:"";display:block;width:var(--part);background:var(--accent);height:100%}
 #pressure .note{line-height:1.65;font-size:13px;color:var(--muted)}
@@ -1780,7 +1781,8 @@ function renderLocations(){
       const good=list(values).filter(x=>x&&known(x.bytes)&&x.bytes>=0).slice(0,40);
       const max=Math.max(1,...good.map(x=>x.bytes));
       return good.map(x=>'<div class="location"><span>'+esc(x.path)+'</span><b>'+fmt(x.bytes)+
-        '</b><i aria-hidden="true" style="--part:'+Math.min(100,x.bytes/max*100)+'%"></i></div>').join('');
+        '</b><i aria-hidden="true" style="--part:'+Math.min(100,x.bytes/max*100)+'%"></i>'+
+        (x.advice?'<small>'+esc(x.advice)+'</small>':'')+'</div>').join('');
     };
     const places=list(v.locations);
     const direct=v.direct;
@@ -1792,7 +1794,7 @@ function renderLocations(){
     return '<article><h3>'+esc(v.mount)+'　可用 '+fmt(v.free_bytes)+'</h3>'+
       '<p class="note">卷已用 '+fmt(v.used_bytes)+' · 清单逻辑量 '+fmt(v.observed_bytes)+'</p>'+diff+check+trend+
       lines(places.slice(0,4))+expand('更多大目录',places.slice(4))+expand('一级目录合计',v.groups)+
-      expand('系统管理的空间，请勿手删',v.system)+'</article>';
+      expand('系统和软件的管理建议',v.managed)+expand('系统管理的空间，请勿手删',v.system)+'</article>';
   }).join('')+'</div><p class="note">各列表分别按路径统计，父子目录不能相加。硬链接、压缩和索引遗漏会影响逻辑量与卷已用空间的差值。</p>';
 }
 function renderOverview(){

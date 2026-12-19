@@ -29,6 +29,14 @@ PACKAGE = {"_cacache", "http-v2", "wheels", "cachedextensionvsixs", "nugetfallba
 MICRO = {"logs", "log", "temp", "tmp", "dumps", "crashpad", "crash reports"}
 UPDATE = {"updates", "updates_v2", "updater", "autoupdate", "update", "upgrade_files"}
 SENSITIVE = {"user_data", "database", "mixed", "session", "archive", "rollback_backup", "model"}
+MANAGED = {
+    r"windows\temp": "在 Windows 设置中的“系统 → 存储 → 临时文件”核对可处理的项目，保留下载内容。",
+    r"windows\softwaredistribution\download": "先确认 Windows 更新已完成，再从系统存储设置检查更新清理。",
+    r"program files\windowsapps": "在“已安装的应用”中按大小查看商店应用，卸载前核对应用资料。",
+    r"programdata\nvidia corporation\downloader": "通过 NVIDIA 应用确认驱动已安装并核对下载记录，保留回退所需文件。",
+    r"programdata\package cache": "安装器的修复与卸载依赖，请保留。",
+    r"program files (x86)\google\googleupdater\crx_cache": "由 Google 更新器管理，应用及更新状态未核实前请保留。",
+}
 
 
 def amount(n):
@@ -137,6 +145,7 @@ def summarize(data, sizes, evidence, installations, unknown=()):
                                                   "size_conflicts", "suspect", "reused", "partial"))
     options = []
     ranks, volumes, breakdown = [], [], defaultdict(list)
+    managed = defaultdict(list)
     times = {v["drive"][:2].lower(): v.get("data_captured_at") for v in coverage.get("drives_detail", [])}
     drive_roots = sorted(d for d in sizes if re.fullmatch(r"[A-Za-z]:", d))
     children = defaultdict(list)
@@ -147,6 +156,9 @@ def summarize(data, sizes, evidence, installations, unknown=()):
             continue
         parts = path.lower().split("\\")
         base = parts[-1]
+        tip = MANAGED.get(path[3:].lower())
+        if tip:
+            managed[parts[0]].append(dict(path=path, bytes=n, advice=tip))
         if len(parts) == 2:
             children[parts[0]].append(path)
         if n >= 200 * MIB and (
@@ -228,7 +240,8 @@ def summarize(data, sizes, evidence, installations, unknown=()):
         v = next((v for v in data["system"].get("volumes", []) if v["mount"][:2].lower() == drive.lower()), {})
         top = _rank(sizes, children[drive.lower()])
         summary = dict(mount=drive, observed_bytes=sizes[drive], used_bytes=v.get("used_bytes"),
-                       free_bytes=v.get("free_bytes"), groups=[], locations=[], system=[])
+                       free_bytes=v.get("free_bytes"), groups=[], locations=[], system=[],
+                       managed=sorted(managed[drive.lower()], key=lambda row: -row["bytes"]))
         for p in top[:12]:
             summary["groups"].append(dict(path=p, bytes=sizes[p]))
         for p in top:
@@ -271,6 +284,12 @@ def describe(data, scan, ephemeral):
             f"安装登记有 {report['matched_installations']} 个目录与本轮清单吻合。"
             "程序目录与用户资料分开统计，未归属应用的文件仍纳入总量。")
     for vol in report["volumes"]:
+        if vol.get("direct"):
+            direct = vol["direct"]
+            data["summary"]["overview"].append(
+                f"{vol['mount']} 文件系统直读 {direct['files']:,} 个文件，"
+                f"遇到 {direct['denied']} 次访问拒绝，跳过 {direct['links_skipped']:,} 个重解析点或链接。"
+                "直读与索引采集时刻和访问权限不同。")
         lead = vol["locations"][:3]
         if lead:
             data["summary"]["overview"].append(

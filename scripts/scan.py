@@ -30,6 +30,7 @@ import csv
 
 import contracts
 import device_info
+import everything
 import inventory
 import statefile
 
@@ -312,14 +313,6 @@ def find_es():
     return None
 
 
-def _csv_rows(path):
-    try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            return sum(1 for _ in f)
-    except OSError:
-        return 0
-
-
 def _es_error(stage, rc):
     reason = {8: "找不到 IPC 窗口，确认 Everything 已启动且实例名匹配",
               6: "不支持的命令行参数，请核对 es.exe 版本",
@@ -386,7 +379,10 @@ def es_export_csv(es, drive, out_csv, timeout=1200):
             result = _es_run(query + ["-export-csv", export, "-no-header"], timeout)
             if result.returncode:
                 return failure(_es_error("导出", result.returncode))
-            actual = _csv_rows(export)
+            try:
+                actual, repaired = everything.inspect_export(export, drive)
+            except (OSError, ValueError, csv.Error):
+                return failure("导出清单缺失或路径、大小无法用本机元数据唯一核实")
             if not actual or abs(actual - expected) > expected * .02:
                 return failure(f"导出 {actual:,} 行与索引计数 {expected:,} 不符")
             with open(export, encoding="utf-8-sig", newline="") as handle:
@@ -394,7 +390,7 @@ def es_export_csv(es, drive, out_csv, timeout=1200):
             if len(first) != 2 or not first[0].lower().startswith(drive.lower()) or not first[1].isdecimal():
                 return failure("导出列或盘符不符，需完整路径与字节数")
             os.replace(export, out_csv)
-        return dict(ok=True, expected=expected, actual=actual, error="")
+        return dict(ok=True, expected=expected, actual=actual, repaired=repaired, error="")
     except _sp.TimeoutExpired:
         return failure("索引查询或导出超时")
     except (OSError, ValueError, csv.Error) as exc:
@@ -909,6 +905,13 @@ def scan_windows(opts):
                         picked = "everything"
                         detail["expected"] = info.get("expected")
                         detail["exported_rows"] = info["actual"]
+                        if info.get("repaired"):
+                            detail["repaired"] = info["repaired"]
+                            counts = info["repaired"]
+                            msg = (f"{drive[:2]} 已用本机元数据核实 {counts.get('names', 0)} 条编码异常路径"
+                                   f"和 {counts.get('sizes', 0)} 个未知文件大小")
+                            coverage["caveats"].append(msg)
+                            print(msg, file=sys.stderr, flush=True)
                         break
                     reason = info.get("error") or "导出失败"
                     # ES 存在但 Everything 没运行时，es.exe 会报 Error 8（IPC window not found）
