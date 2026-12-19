@@ -99,7 +99,9 @@ class VersionTests(unittest.TestCase):
 
     def test_limit_corruption_and_allowlist(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / ".obsolete"
+            # macOS may use /var -> /private/var. Match the scanner's resolved root.
+            root = Path(tmp).resolve(strict=True)
+            path = root / ".obsolete"
             reader = v.Metadata()
             path.write_bytes(b"x" * (v.MAX_FILE + 1))
             with patch("builtins.open", side_effect=AssertionError) as read:
@@ -111,3 +113,9 @@ class VersionTests(unittest.TestCase):
             self.assertIsNone(reader.read(path, "obsolete"))
             path.write_text('{"test.extension-2.1.0": true}')
             self.assertEqual(reader.read(path, "obsolete"), {"test.extension-2.1.0"})
+            if sys.platform != "win32":
+                alias = root / "alias"
+                alias.symlink_to(root, target_is_directory=True)
+                with patch("builtins.open", side_effect=AssertionError) as read:
+                    self.assertIsNone(reader.read(alias / path.name, "obsolete"))
+                    read.assert_not_called()

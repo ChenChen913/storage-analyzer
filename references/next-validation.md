@@ -81,6 +81,6 @@ python -B storage_analyzer.py analyze --scan examples/deep.json --detail deep --
 
 ## 仍待验证与回退
 
-- 尚未运行托管三平台 CI 或原生 macOS 桌面测试。Finder 首次授权、拒绝、真实废纸篓恢复、APFS 容器与重挂、Safari 保存对话框、实体外接盘、Windows 实际卷标识与全盘索引覆盖均待隔离实机复核。WSL 结果只用于 Linux 离线及平台无关功能。
+- [GitHub Actions 三平台结果](https://github.com/ChenChen913/storage-analyzer/actions/workflows/tests.yml)按提交独立记录。首次运行发现 macOS 测试临时路径可能经过符号链接。测试现与扫描器一样先解析临时根，并单独验证拒读链接路径。原生 macOS 桌面交互尚未测试。Finder 首次授权、拒绝、真实废纸篓恢复、APFS 容器与重挂、Safari 保存对话框、实体外接盘、Windows 实际卷标识与全盘索引覆盖均待隔离实机复核。WSL 结果只用于 Linux 离线及平台无关功能。
 - 版本检查目前只读有限的应用元数据。启动器、运行进程、所有用户配置档、依赖、回退和待重启状态无法自动核全。缺证据默认保留。迁移方案不试写，不确认应用已支持迁移，也不承诺原副本退役后的收益。
 - 继续使用基础报告可选 `--detail standard --history-mode off`，不传目标、迁移或本机取证参数。已有报告可用 `report --analysis` 重渲染，或加 `--template classic`。停用时保留观测库与来源映射，不需要清空历史。
