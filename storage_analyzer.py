@@ -624,6 +624,8 @@ def run(args):
     if probe is None and not (data.get("times") or {}).get("probe_assessed_at"):
         warnings.append("未提供探测，缺少证据的执行状态显示未知")
     log("[报告] 核对分级、历史与空间合计")
+    if live:
+        data["generated_at"] = report_model.now_str()
     data, notes = report_model.normalize(data, env=env, probe=probe)
     warnings.extend(notes)
     data["notices"] = list(dict.fromkeys(data.get("notices", []) + warnings))

@@ -1671,8 +1671,8 @@ function render(report){
   $('sample').hidden=!data.redacted&&!outdated();
   $('share').hidden=!!data.redacted;
   $('meta').innerHTML=`<span>${icon('calendar')}${esc(when||'扫描时间未知')}</span>
-    <span>${icon('clock')}耗时 ${known(data.scan_seconds)?dim(data.scan_seconds)+' 秒':'未知'}</span>
-    <span class="${cov.status==='complete'?'ok':''}">${icon(cov.status==='complete'?'check':'info')}${lookup(coverageLabels,cov.status,'覆盖未知')}</span>`;
+    <span>${icon('clock')}${data.storage_review?'清单采集':'耗时'} ${known(data.scan_seconds)?dim(data.scan_seconds)+' 秒':'未知'}</span>
+    <span class="${cov.status==='complete'?'ok':''}">${icon(cov.status==='complete'?'check':'info')}${cov.status==='complete'&&cov.method==='everything'?'索引行数已核对':lookup(coverageLabels,cov.status,'覆盖未知')}</span>`;
   renderDevice();
 
   $('facts').innerHTML=[['数据来源',cov.method||'未知'],['已读文件',known(cov.files_scanned)?cov.files_scanned.toLocaleString('zh-CN')+' 个':'未知'],['探测状态',data.times?.probe_assessed_at||'未探测'],['复扫验证',lookup({failed:'验证失败',verified_by_rescan:'已验证'},data.before_after?.verification_status,'未验证')]].map(([label,value])=>`<div><p>${label}</p><b>${esc(value)}</b></div>`).join('');
@@ -1793,6 +1793,7 @@ function renderLocations(){
     const expand=(title,values)=>list(values).length?'<details><summary>'+title+'</summary>'+lines(values)+'</details>':'';
     return '<article><h3>'+esc(v.mount)+'　可用 '+fmt(v.free_bytes)+'</h3>'+
       '<p class="note">卷已用 '+fmt(v.used_bytes)+' · 清单逻辑量 '+fmt(v.observed_bytes)+'</p>'+diff+check+trend+
+      (v.hardlink_note?'<p class="note">'+esc(v.hardlink_note)+'</p>':'')+
       lines(places.slice(0,4))+expand('更多大目录',places.slice(4))+expand('一级目录合计',v.groups)+
       expand('系统和软件的管理建议',v.managed)+expand('系统管理的空间，请勿手删',v.system)+'</article>';
   }).join('')+'</div><p class="note">各列表分别按路径统计，父子目录不能相加。硬链接、压缩和索引遗漏会影响逻辑量与卷已用空间的差值。</p>';

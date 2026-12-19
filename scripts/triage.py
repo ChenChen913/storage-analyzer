@@ -62,7 +62,7 @@ class Installations:
             # Uninstall entries can append a version to the same product name.
             version = row.get("version")
             if version and name.endswith(" " + str(version)):
-                name = name[:-len(str(version))].rstrip()
+                name = re.sub(r"\s+(version|版本)$", "", name[:-len(str(version))].rstrip(), flags=re.I)
             roots[path.lower()][name] = (name, path, "安装登记" if source == "registry" else "程序图标目录")
         self.roots = {k: next(iter(v.values())) if len(v) == 1 else None for k, v in roots.items()}
         self.drives = {p[:2] for p in self.roots}
@@ -168,7 +168,7 @@ def summarize(data, sizes, evidence, installations, unknown=()):
             or len(parts) == 3 and parts[1] not in SYSTEM | SHARED
         ):
             breakdown[parts[0]].append(path)
-        if parts[1] in SYSTEM or len(parts) < 2 or any(x in parts for x in (".git", "$recycle.bin")):
+        if parts[1] in SYSTEM or any(x in parts for x in (".git", "$recycle.bin")):
             continue
         role = None
         app, _ = inventory.owner(path)
@@ -191,17 +191,19 @@ def summarize(data, sizes, evidence, installations, unknown=()):
             if (len(parts) == 4 and parts[1] == "users" and base in ("downloads", "desktop", "videos")
                     or parts[-2:] == [".codex", "visualizations"]):
                 role = "archive"
+            elif base in ("windowsapps", "common files", "package cache"):
+                role = "protected"
             elif reg:
                 role = "install"
             elif base in PROTECT or (len(parts) == 4 and parts[1] == "users" and base.startswith(".")):
                 role = "protected"
-            elif len(parts) == 6 and parts[1] == "users" and parts[3] == "appdata":
+            elif len(parts) == 6 and parts[1] == "users" and parts[3] == "appdata" and base != "programs":
                 role = "protected"
             elif len(parts) == 3 and parts[1] in ("program files", "program files (x86)"):
                 role = "install"
         if not role or role == "protected" and n < 100 * MIB:
             continue
-        priority = ["cache", "update", "logs", "review", "archive", "install", "protected"].index(role)
+        priority = 0 if role == "cache" else 2 if role in ("install", "protected") else 1
         options.append((priority, -n, path, role, reg[0] if reg else app))
     # Select action leaves before bulky containers. Do not count a parent in a different tier.
     chosen, parents = set(), set()
@@ -222,6 +224,8 @@ def summarize(data, sizes, evidence, installations, unknown=()):
         limits[key] += 1
         base = inventory.base_of(path)
         why, action, risk = _advice(role, base.lower())
+        if not app and base.lower() in MICRO | PACKAGE | UPDATE:
+            app = inventory.base_of(inventory.parent_of(path))
         label = f"{app} · {base}" if app and app.lower() != base.lower() else base
         row = dict(path=path, name=label, kind="directory", size_bytes=-neg, role=role,
                    source="本轮清单按路径汇总", scan_id=data["scan_id"],
@@ -265,6 +269,17 @@ def summarize(data, sizes, evidence, installations, unknown=()):
                   "仅依据路径和文件元数据分析，未授予删除权限。"],
         priority=["先检查缓存与过期更新下载，再核对可归档的作品。应用、模型及用户资料请在对应工具中管理。"],
         long_term=["目录逻辑量受硬链接、压缩和索引覆盖影响。卷已用量与清单之差无法直接推算垃圾大小。"])
+    for vol in volumes:
+        mount = vol["mount"]
+        by_role = Counter()
+        for row in data["yellow"]:
+            if row["path"][:2].lower() == mount.lower():
+                by_role[row["role"]] += row["size_bytes"]
+        labels = {"archive": "个人资料及作品", "logs": "日志与临时目录",
+                  "update": "更新相关目录", "review": "其他缓存线索"}
+        if by_role:
+            groups = [labels[k] + " " + amount(n) for k, n in by_role.most_common()]
+            data["summary"]["priority"].append(mount + " 黄灯包含" + "、".join(groups) + "。各项均需复核。")
 
 
 def describe(data, scan, ephemeral):
@@ -286,6 +301,11 @@ def describe(data, scan, ephemeral):
     for vol in report["volumes"]:
         if vol.get("direct"):
             direct = vol["direct"]
+            links = direct.get("large_hardlink_bytes", 0)
+            if links:
+                vol["hardlink_note"] = (
+                    "直读中，至少 1 MiB 的文件存在 " + amount(links)
+                    + " 重复硬链接路径计量。移除其中一条路径不保证释放数据块。")
             data["summary"]["overview"].append(
                 f"{vol['mount']} 文件系统直读 {direct['files']:,} 个文件，"
                 f"遇到 {direct['denied']} 次访问拒绝，跳过 {direct['links_skipped']:,} 个重解析点或链接。"

@@ -83,6 +83,16 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(len(data["storage_review"]["volumes"][0]["system"]), 2)
         self.assertFalse(any(a.startswith(b+"\\") for a in targets for b in targets))
 
+    def test_big_locations_survive_many_small_log_directories(self):
+        rows = [(fr"C:\Users\Me\AppData\Local\Test{i}\log\x.log", 10*M) for i in range(45)]
+        rows.extend([(r"C:\Users\Me\.codex\visualizations\movie.mp4", 2010*M),
+                     (r"C:\Users\Me\.workbuddy\workspace\sessions\rollback_backup\a", 1900*M)])
+        rows.extend([(fr"C:\Program Files\Example{i}\x.dll", 260*M) for i in range(36)])
+        data = self.review(rows)
+        self.assertEqual(data["yellow"][0]["role"], "archive")
+        self.assertEqual(data["red"][0]["role"], "protected")
+        self.assertIn("个人资料及作品", str(data["summary"]["priority"]))
+
     def test_incremental_never_skips_green_or_reuses_prior_status(self):
         rows = [(CACHE+r"\Cache_Data\index", 10*M),
                 (r"C:\Users\Me\AppData\Roaming\App\logs\debug.log", 18*M)]
